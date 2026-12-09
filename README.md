@@ -5,7 +5,7 @@ WorkBuddy / CodeBuddy 桌面端增强助手，一套运行时构建 **WorkDaddy*
 本仓库基于本机安装版 **1.2.23** 的完整源码重建，持续修复与安全维护。
 
 - 项目仓库：https://github.com/MacBuddy-coder/MacBuddy
-- 当前版本：`5.2.0.9`（`DAEMON_BUILD_ID = release-5.2.0.9-macos-release`）
+- 当前版本：`5.2.0.10`（`DAEMON_BUILD_ID = release-5.2.0.10-macos-release`）
 - 产品矩阵（`scripts/profiles.js` 的 `BUILD_PRODUCTS`，四项固定）：`workbuddy-cn` → WorkDaddy、`workbuddy-ai` → WorkDaddy AI、`codebuddy-cn` → CodeDaddy CN、`codebuddy-intl` → CodeDaddy
 - 源码目录：`scripts/`（纯 Node.js / 浏览器 JavaScript，无构建期打包）
 - 平台：macOS（当前维护重点）；Windows 10/11 / Linux 脚本保留
@@ -62,7 +62,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-powershell.ps1
 powershell -File scripts/build-windows-native.ps1
 
 # 四个产品全量构建（需要 Git Bash、Inno Setup 6、Python、Go）
-powershell -File scripts/build-win-release.ps1 -Version 5.2.0.9
+powershell -File scripts/build-win-release.ps1 -Version 5.2.0.10
 
 # 只打一个产品的便携包（不清理 release/，避免删掉其它产品的产物）
 WORKDADDY_BUILD_PROFILE=codedaddycn bash scripts/build-win-zip.sh
