@@ -205,24 +205,24 @@ test('workflow and ignore rules enforce non-empty tests and tracked JS syntax ch
 });
 
 test('release plan builds on a version bump and skips an already published version', () => {
-  assert.equal(EXPECTED_ASSETS, 13);
+  assert.equal(EXPECTED_ASSETS, 14);
   assert.deepEqual(planRelease({ version: '5.2.0.5', tagExists: false, assetCount: -1 }), {
     release: true,
     reason: 'version-changed',
   });
-  assert.deepEqual(planRelease({ version: '5.2.0.5', tagExists: true, assetCount: 12 }), {
+  assert.deepEqual(planRelease({ version: '5.2.0.5', tagExists: true, assetCount: 13 }), {
     release: true,
     reason: 'incomplete-assets',
   });
-  assert.deepEqual(planRelease({ version: '5.2.0.5', tagExists: true, assetCount: 13 }), {
+  assert.deepEqual(planRelease({ version: '5.2.0.5', tagExists: true, assetCount: 14 }), {
     release: false,
     reason: 'already-released',
   });
-  assert.deepEqual(planRelease({ version: '5.2.0.5', tagExists: true, assetCount: 13, force: true }), {
+  assert.deepEqual(planRelease({ version: '5.2.0.5', tagExists: true, assetCount: 14, force: true }), {
     release: true,
     reason: 'forced',
   });
-  assert.throws(() => planRelease({ version: '', tagExists: true, assetCount: 13 }), /版本号无效/);
+  assert.throws(() => planRelease({ version: '', tagExists: true, assetCount: 14 }), /版本号无效/);
 });
 
 test('release plan CLI emits a machine-readable decision', () => {
