@@ -155,10 +155,10 @@ test('Windows release assets accept both current and legacy product names', () =
   const legacyRelease = {
     tag_name: 'v5.2.0.5',
     assets: [
-      { name: 'WorkDaddy-AI-Setup-5.2.0.5.exe', browser_download_url: 'https://github.com/M87shaonv/workdaddy-M87/releases/download/v5.2.0.5/WorkDaddy-AI-Setup-5.2.0.5.exe' },
-      { name: 'WorkDaddy-AI-Portable-5.2.0.5.zip', browser_download_url: 'https://github.com/M87shaonv/workdaddy-M87/releases/download/v5.2.0.5/WorkDaddy-AI-Portable-5.2.0.5.zip' },
-      { name: 'CodeDaddy-CN-Setup-5.2.0.5.exe', browser_download_url: 'https://github.com/M87shaonv/workdaddy-M87/releases/download/v5.2.0.5/CodeDaddy-CN-Setup-5.2.0.5.exe' },
-      { name: 'CodeDaddy-CN-Portable-5.2.0.5.zip', browser_download_url: 'https://github.com/M87shaonv/workdaddy-M87/releases/download/v5.2.0.5/CodeDaddy-CN-Portable-5.2.0.5.zip' },
+      { name: 'WorkDaddy-AI-Setup-5.2.0.5.exe', browser_download_url: 'https://github.com/MacBuddy-coder/MacBuddy/releases/download/v5.2.0.5/WorkDaddy-AI-Setup-5.2.0.5.exe' },
+      { name: 'WorkDaddy-AI-Portable-5.2.0.5.zip', browser_download_url: 'https://github.com/MacBuddy-coder/MacBuddy/releases/download/v5.2.0.5/WorkDaddy-AI-Portable-5.2.0.5.zip' },
+      { name: 'CodeDaddy-CN-Setup-5.2.0.5.exe', browser_download_url: 'https://github.com/MacBuddy-coder/MacBuddy/releases/download/v5.2.0.5/CodeDaddy-CN-Setup-5.2.0.5.exe' },
+      { name: 'CodeDaddy-CN-Portable-5.2.0.5.zip', browser_download_url: 'https://github.com/MacBuddy-coder/MacBuddy/releases/download/v5.2.0.5/CodeDaddy-CN-Portable-5.2.0.5.zip' },
     ],
   };
   assert.equal(selectReleaseAsset(legacyRelease, { profileId: 'workbuddy-ai' }).name, 'WorkDaddy-AI-Setup-5.2.0.5.exe');
@@ -169,8 +169,8 @@ test('Windows release assets accept both current and legacy product names', () =
   const currentRelease = {
     tag_name: 'v5.2.0.8',
     assets: [
-      { name: 'workdaddyai-Setup-5.2.0.8.exe', browser_download_url: 'https://github.com/M87shaonv/workdaddy-M87/releases/download/v5.2.0.8/workdaddyai-Setup-5.2.0.8.exe' },
-      { name: 'codedaddycn-Portable-5.2.0.8.zip', browser_download_url: 'https://github.com/M87shaonv/workdaddy-M87/releases/download/v5.2.0.8/codedaddycn-Portable-5.2.0.8.zip' },
+      { name: 'workdaddyai-Setup-5.2.0.8.exe', browser_download_url: 'https://github.com/MacBuddy-coder/MacBuddy/releases/download/v5.2.0.8/workdaddyai-Setup-5.2.0.8.exe' },
+      { name: 'codedaddycn-Portable-5.2.0.8.zip', browser_download_url: 'https://github.com/MacBuddy-coder/MacBuddy/releases/download/v5.2.0.8/codedaddycn-Portable-5.2.0.8.zip' },
     ],
   };
   assert.equal(selectReleaseAsset(currentRelease, { profileId: 'workbuddy-ai' }).name, 'workdaddyai-Setup-5.2.0.8.exe');
@@ -179,15 +179,15 @@ test('Windows release assets accept both current and legacy product names', () =
   const dmgRelease = {
     tag_name: 'v5.2.0.5',
     assets: [
-      { name: 'workdaddyai-5.2.0.5.dmg', browser_download_url: 'https://github.com/M87shaonv/workdaddy-M87/releases/download/v5.2.0.5/workdaddyai-5.2.0.5.dmg' },
-      { name: 'WorkDaddy-AI-5.2.0.5.dmg', browser_download_url: 'https://github.com/M87shaonv/workdaddy-M87/releases/download/v5.2.0.5/WorkDaddy-AI-5.2.0.5.dmg' },
+      { name: 'workdaddyai-5.2.0.5.dmg', browser_download_url: 'https://github.com/MacBuddy-coder/MacBuddy/releases/download/v5.2.0.5/workdaddyai-5.2.0.5.dmg' },
+      { name: 'WorkDaddy-AI-5.2.0.5.dmg', browser_download_url: 'https://github.com/MacBuddy-coder/MacBuddy/releases/download/v5.2.0.5/WorkDaddy-AI-5.2.0.5.dmg' },
     ],
   };
   assert.equal(selectReleaseAsset(dmgRelease, { profileId: 'workbuddy-ai', dmg: true }).name, 'workdaddyai-5.2.0.5.dmg');
 });
 
 test('macOS dmg selection follows the host architecture and never installs a foreign one', () => {
-  const url = (name) => `https://github.com/M87shaonv/workdaddy-M87/releases/download/v5.2.0.9/${name}`;
+  const url = (name) => `https://github.com/MacBuddy-coder/MacBuddy/releases/download/v5.2.0.9/${name}`;
   const archRelease = {
     tag_name: 'v5.2.0.9',
     assets: [

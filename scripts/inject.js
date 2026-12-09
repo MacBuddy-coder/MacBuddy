@@ -10549,12 +10549,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       }
       function showAutomationDiscoveryGuide() {
         var mask = document.createElement('div'); mask.id = 'wbs-auto-discovery-guide'; mask.className = 'wbs-modal-mask wbs-usage-modal-mask wbs-auto-dialog-mask';
-        mask.innerHTML = '<div class="wbs-modal wbs-auto-guide-modal" role="dialog" aria-modal="true" aria-labelledby="wbs-auto-guide-title"><div class="wbs-auto-modal-head"><div class="wbs-modal-title" id="wbs-auto-guide-title">提交公开任务</div><button class="wbs-auto-modal-close" type="button" data-auto-close title="关闭" aria-label="关闭"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3 3l10 10M13 3 3 13"/></svg></button></div><div class="wbs-auto-guide-body"><p>收录 GitHub 和 Gitee 公开仓库。参考 <button type="button" class="wbs-auto-textbtn" data-auto-discovery-example>M87shaonv/workdaddy-M87</button>。</p><p>将任务 JSON 放在 tasks/ 目录，并在仓库描述中加入 WorkDaddyAutomationRepository。</p></div><div class="wbs-modal-actions"><button class="wbs-modal-btn wbs-modal-ok" type="button" data-auto-discovery-example>查看示例仓库</button></div></div>';
-        mask.querySelector('.wbs-auto-guide-body').innerHTML = '<p>收录 GitHub 和 Gitee 公开仓库。参考 <button type="button" class="wbs-auto-textbtn" data-auto-discovery-example>M87shaonv/workdaddy-M87</button>。</p><ol><li>克隆示例仓库：<code>git clone https://github.com/M87shaonv/workdaddy-M87.git</code></li><li>删除 <code>tasks/</code> 目录中不需要的示例任务。</li><li>把你的自动化任务 JSON 放进 <code>tasks/</code> 目录。</li><li>提交改动并推送到 GitHub 或 Gitee。</li><li>在仓库简介中加入关键词 <code>WorkDaddyAutomationRepository</code>。</li></ol>';
+        mask.innerHTML = '<div class="wbs-modal wbs-auto-guide-modal" role="dialog" aria-modal="true" aria-labelledby="wbs-auto-guide-title"><div class="wbs-auto-modal-head"><div class="wbs-modal-title" id="wbs-auto-guide-title">提交公开任务</div><button class="wbs-auto-modal-close" type="button" data-auto-close title="关闭" aria-label="关闭"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3 3l10 10M13 3 3 13"/></svg></button></div><div class="wbs-auto-guide-body"><p>收录 GitHub 和 Gitee 公开仓库。参考 <button type="button" class="wbs-auto-textbtn" data-auto-discovery-example>MacBuddy-coder/MacBuddy</button>。</p><p>将任务 JSON 放在 tasks/ 目录，并在仓库描述中加入 WorkDaddyAutomationRepository。</p></div><div class="wbs-modal-actions"><button class="wbs-modal-btn wbs-modal-ok" type="button" data-auto-discovery-example>查看示例仓库</button></div></div>';
+        mask.querySelector('.wbs-auto-guide-body').innerHTML = '<p>收录 GitHub 和 Gitee 公开仓库。参考 <button type="button" class="wbs-auto-textbtn" data-auto-discovery-example>MacBuddy-coder/MacBuddy</button>。</p><ol><li>克隆示例仓库：<code>git clone https://github.com/MacBuddy-coder/MacBuddy.git</code></li><li>删除 <code>tasks/</code> 目录中不需要的示例任务。</li><li>把你的自动化任务 JSON 放进 <code>tasks/</code> 目录。</li><li>提交改动并推送到 GitHub 或 Gitee。</li><li>在仓库简介中加入关键词 <code>WorkDaddyAutomationRepository</code>。</li></ol>';
         mountAutomationModal(mask);
         mask.addEventListener('click', function (event) {
           if (!event.target.closest || !event.target.closest('[data-auto-discovery-example]')) return;
-          api('/api/open-url', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: 'https://github.com/M87shaonv/workdaddy-M87' }) }).catch(function (error) { toast(error.message || '无法打开仓库', true, root); });
+          api('/api/open-url', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: 'https://github.com/MacBuddy-coder/MacBuddy' }) }).catch(function (error) { toast(error.message || '无法打开仓库', true, root); });
         });
       }
       function showAutomationDiscovery() {
@@ -13759,11 +13759,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           '<div class="wbs-about-desc">' + esc(WBS_BRAND) + '：本机回环 CDP 注入的桌面端增强助手。多账号独立备份、点切即用；免打扰模式让 AI 无人值守跑长任务；跨账号会话迁移、异常中断自动续接；暂存/快捷提示词；主题外观与更多实用功能，账号与配置全部留在本机。</div>' +
           '<div class="wbs-about-support">' +
             '<span class="wbs-about-support-text" title="如果 ' + escAttr(WBS_BRAND) + ' 对你有帮助，欢迎在 GitHub 点个 Star。你的支持会让这个小项目持续更新。">如果 ' + esc(WBS_BRAND) + ' 对你有帮助，欢迎在 GitHub 点个 Star。你的支持会让这个小项目持续更新。</span>' +
-            '<a class="wbs-about-feedback" id="wbs-about-issues" href="https://github.com/M87shaonv/workdaddy-M87/issues" target="_blank" rel="noopener" title="去 GitHub Issues 反馈问题">' +
+            '<a class="wbs-about-feedback" id="wbs-about-issues" href="https://github.com/MacBuddy-coder/MacBuddy/issues" target="_blank" rel="noopener" title="去 GitHub Issues 反馈问题">' +
               '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>' +
               '<span>问题反馈</span>' +
             '</a>' +
-            '<a class="wbs-about-ghbtn" id="wbs-about-repo" href="https://github.com/M87shaonv/workdaddy-M87" target="_blank" rel="noopener" aria-label="在 GitHub 上给 ' + escAttr(WBS_BRAND) + ' 点 Star" title="在 GitHub 上给 ' + escAttr(WBS_BRAND) + ' 点 Star">' +
+            '<a class="wbs-about-ghbtn" id="wbs-about-repo" href="https://github.com/MacBuddy-coder/MacBuddy" target="_blank" rel="noopener" aria-label="在 GitHub 上给 ' + escAttr(WBS_BRAND) + ' 点 Star" title="在 GitHub 上给 ' + escAttr(WBS_BRAND) + ' 点 Star">' +
               '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 .3a12 12 0 0 0-3.79 23.39c.6.11.82-.26.82-.58v-2.03c-3.34.73-4.04-1.61-4.04-1.61-.55-1.39-1.33-1.76-1.33-1.76-1.09-.74.08-.73.08-.73 1.2.09 1.84 1.24 1.84 1.24 1.07 1.83 2.81 1.3 3.5 1 .1-.78.42-1.31.76-1.61-2.66-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.13-.3-.54-1.52.11-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6.01 0c2.29-1.55 3.3-1.23 3.3-1.23.65 1.66.24 2.88.12 3.18.77.84 1.23 1.91 1.23 3.22 0 4.61-2.81 5.62-5.49 5.92.43.37.82 1.1.82 2.22v3.29c0 .32.22.7.83.58A12 12 0 0 0 12 .3z"/></svg>' +
             '</a>' +
           '</div>' +
@@ -15850,7 +15850,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         setTimeout: setBuildTimeout, clearTimeout: function (id) { clearTimeout(id); },
         openWebsite: function () {
           api('/api/open-url', { method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ url: 'https://github.com/M87shaonv/workdaddy-M87' })
+            body: JSON.stringify({ url: 'https://github.com/MacBuddy-coder/MacBuddy' })
           }).catch(function (e) { toast('打开项目主页失败: ' + (e.message || e), true, root); });
         },
         unlockDebug: function () {
