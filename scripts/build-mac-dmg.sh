@@ -26,8 +26,11 @@ DMG_WINDOW_HEIGHT=400
 DMG_ICON_SIZE=112
 DMG_BACKGROUND_SVG="$DIR/scripts/assets/macos-dmg-background.svg"
 SKIP_FINDER="${WORKDADDY_SKIP_FINDER:-}"
-PROFILE="${WORKDADDY_BUILD_PROFILE:-}"
-if [ -z "$PROFILE" ]; then
+# 不指定 profile 时默认只构建 workbuddy-cn（当前实际使用的发版 profile），
+# 避免手滑漏掉环境变量时静默循环构建全部 profile 浪费几十分钟。
+# 需要全量构建时显式传 WORKDADDY_BUILD_PROFILE=all。
+PROFILE="${WORKDADDY_BUILD_PROFILE:-workbuddy-cn}"
+if [ "$PROFILE" = "all" ]; then
   PROFILE_IDS="$(node -p "Object.keys(require('./scripts/profiles.js').BUILD_PRODUCTS).join(' ')")"
   for profile in $PROFILE_IDS; do
     WORKDADDY_BUILD_PROFILE="$profile" bash "$0" || exit $?

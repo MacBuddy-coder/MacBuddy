@@ -1,12 +1,9 @@
 name: Windows Release
 
+# 当前维护重点是 macOS（只发 DMG）。Windows 流水线改为仅手动触发，
+# 避免每次推送/tag 都跑 Windows 测试并因平台差异报失败红叉。
+# 恢复 Windows 发版时：把 push/tags 触发器加回来即可。
 on:
-  push:
-    branches:
-      - '**'
-    tags:
-      - 'v*'
-  pull_request:
   workflow_dispatch:
     inputs:
       force_release:

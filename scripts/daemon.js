@@ -847,8 +847,9 @@ async function selectCdpPort(logFn = log) {
  * 写 apply-update.sh 由独立脚本接管替换（运行中的 app 无法自删，必须由外部脚本完成）→ relaunch。
  */
 const UPDATE_REPO = process.env.WBSWITCH_UPDATE_REPO || 'MacBuddy-coder/MacBuddy';
-// Gitee 镜像可能使用不同的 owner/repo；默认与 GitHub 相同，可用环境变量单独指定。
-const UPDATE_GITEE_REPO = process.env.WBSWITCH_GITEE_REPO || UPDATE_REPO;
+// Gitee 镜像只在实际存在时启用（通过 WBSWITCH_GITEE_REPO 显式指定 owner/repo）。
+// 本仓库目前没有 Gitee 镜像：默认开启只会在每次检查时产生一条 404 噪音日志。
+const UPDATE_GITEE_REPO = process.env.WBSWITCH_GITEE_REPO || '';
 // 远程更新源为本仓库（MacBuddy-coder/MacBuddy）的 GitHub Releases：
 // 只有 Release tag 版本严格高于 DAEMON_VERSION 才会提示更新，安装包与
 // SHA256SUMS.txt 全部由本仓库发布流水线生成，不读取任何第三方地址。
@@ -856,7 +857,9 @@ const UPDATE_GITEE_REPO = process.env.WBSWITCH_GITEE_REPO || UPDATE_REPO;
 // 检测与下载始终使用同一个源；下载 URL 只允许从这两个白名单 origin 派生，不信任响应里的任意 URL。
 const UPDATE_SOURCES = [
   { id: 'github', api: `https://api.github.com/repos/${UPDATE_REPO}/releases/latest`, downloadRoot: `https://github.com/${UPDATE_REPO}/releases/download` },
-  { id: 'gitee', api: `https://gitee.com/api/v5/repos/${UPDATE_GITEE_REPO}/releases/latest`, downloadRoot: `https://gitee.com/${UPDATE_GITEE_REPO}/releases/download` },
+  ...(UPDATE_GITEE_REPO
+    ? [{ id: 'gitee', api: `https://gitee.com/api/v5/repos/${UPDATE_GITEE_REPO}/releases/latest`, downloadRoot: `https://gitee.com/${UPDATE_GITEE_REPO}/releases/download` }]
+    : []),
 ];
 const UPDATE_API = UPDATE_SOURCES[0].api; // 首选源（日志/调试兼容保留）
 const UPDATE_CHECK_INTERVAL = 6 * 3600 * 1000; // 每 6 小时检查一次（GitHub 未认证限流 60 次/h）
@@ -2358,8 +2361,13 @@ function downloadUpdate() {
 
 function downloadUpdateInternal() {
   if (!updateState.dmgUrl) {
-    updateDebug('download-error', { error: '无可用安装包', latest: updateState.latest, assetName: updateState.assetName });
-    return Promise.reject(new Error('无可用安装包'));
+    // 走到这里通常是：版本检查发现新 tag，但发布页里没有匹配当前平台/渠道的资产
+    // （发错仓库、资产还没传完、或旧版客户端指着别的仓库）——把线索直接给用户。
+    const hint = updateState.latest
+      ? `更新源发现 v${updateState.latest}，但没有匹配当前平台的安装包（asset: ${updateState.assetName || '无'}）。刚发版请等几分钟资产传完再试；持续出现说明当前更新源仓库缺少对应安装包`
+      : '尚未完成版本检查，没有可下载的安装包，请先「检查更新」';
+    updateDebug('download-error', { error: hint, latest: updateState.latest, assetName: updateState.assetName });
+    return Promise.reject(new Error(hint));
   }
   fs.mkdirSync(UPDATE_DIR, { recursive: true });
   updateState.downloaded = false;
@@ -14605,6 +14613,7 @@ function handleApi(req, res) {
       status.dataDir = DATA_DIR;
       if (IS_WIN) status.appDir = WORKDADDY_DIR_WIN;
       status.authFile = currentAuthFile();
+      status.conflictingInjectors = detectConflictingInjectors();
     }
     return json(res, 200, status);
   }
@@ -18063,10 +18072,57 @@ if (process.env.WORKDADDY_REPAIR_MISSING_SESSION_WORKSPACES === '1') {
   }, 5000);
   sessionCwdRepairTimer.unref && sessionCwdRepairTimer.unref();
 }
+// ── 冲突注入器检测 ─────────────────────────────────────────────────────────
+// 历史包袱：早期独立的 wb-capsule 项目（GitHub 上的单文件注入器）通过 LaunchAgent
+// 常驻，与新胶囊共用同一组宿主 ID（wb-capsule-ctx-host 等），双方会互相覆盖注入，
+// 症状是面板出现旧皮肤（点阵海浪/声波点阵）或样式反复跳动。这里只做检测与提示，
+// 不代为卸载——卸载动作留给用户（wb-capsule 仓库自带 uninstall-mac.sh）。
+const KNOWN_CONFLICT_INJECTORS = [
+  {
+    id: 'wb-capsule-daemon',
+    label: '旧版独立 wb-capsule 注入器',
+    launchAgent: 'com.wb-capsule.daemon.plist',
+    processPattern: '.workbuddy-capsule/daemon.mjs',
+    hint: '运行 `~/.workbuddy-capsule/uninstall-mac.sh` 或停用 LaunchAgent com.wb-capsule.daemon 后重启客户端',
+  },
+];
+let conflictingInjectors = null; // 启动时检测一次，进程内缓存
+function detectConflictingInjectors() {
+  if (conflictingInjectors) return conflictingInjectors;
+  const found = [];
+  if (!IS_WIN) {
+    const launchAgentsDir = path.join(os.homedir(), 'Library', 'LaunchAgents');
+    for (const item of KNOWN_CONFLICT_INJECTORS) {
+      const viaAgent = (() => { try { return fs.existsSync(path.join(launchAgentsDir, item.launchAgent)); } catch (_) { return false; } })();
+      const viaProcess = (() => {
+        try {
+          const r = spawnSync('pgrep', ['-f', item.processPattern], { stdio: 'ignore' });
+          return r && r.status === 0;
+        } catch (_) { return false; }
+      })();
+      if (viaAgent || viaProcess) {
+        found.push({
+          id: item.id,
+          label: item.label,
+          via: viaAgent && viaProcess ? 'launchagent+process' : (viaAgent ? 'launchagent' : 'process'),
+          hint: item.hint,
+        });
+      }
+    }
+  }
+  conflictingInjectors = found;
+  if (found.length) {
+    log('[conflict] 摸到疑似冲突的旧版注入器：' + found.map(f => `${f.label}（${f.via}）`).join('、'));
+    log('[conflict] 它与新胶囊共用注入宿主，会互相覆盖导致样式错乱；' + found.map(f => f.hint).join(' / '));
+  }
+  return found;
+}
+
 log('WorkBuddy 多账号切换器启动 (CDP 模式)');
 log(`登录信息文件: ${currentAuthFile() || '(未唯一确认)'}`);
 log(`备份目录: ${DATA_DIR}`);
 updateDebug('daemon-start', { authFile: currentAuthFile(), dataDir: DATA_DIR, appPath: IS_WIN ? WORKDADDY_DIR_WIN : macWorkDaddyAppPath(), apiPort: UI_PORT_BASE });
+detectConflictingInjectors();
 
 if (PROFILE.capabilities.builtinAutomations === false) {
   removeBuiltinTasks(DATA_DIR);

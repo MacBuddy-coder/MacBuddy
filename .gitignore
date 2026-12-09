@@ -54,3 +54,6 @@ scripts/WorkDaddy.ico
 # 推送前钩子（pre-push 执行版本检查与单元测试）
 !.githooks/
 !.githooks/**
+
+# mac 构建壳子（本地从测试机拷贝 / 构建产物），永不入库
+WorkDaddy.app/

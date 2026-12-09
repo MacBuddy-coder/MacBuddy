@@ -237,10 +237,13 @@ test('release plan CLI emits a machine-readable decision', () => {
   assert.match(result.stdout, /^reason=version-changed$/m);
 });
 
-test('workflow verifies every push and publishes only version changes', () => {
+test('windows workflow is manual-only (mac-first policy) and still plans releases safely', () => {
   const workflow = source('.github/workflows/release-windows.yml');
-  assert.match(workflow, /^  push:\r?\n    branches:\r?\n      - '\*\*'/m);
-  assert.match(workflow, /^  pull_request:/m);
+  // 当前只发 mac DMG：Windows 流水线降级为手动触发，避免每次 push/tag
+  // 都因平台差异报红叉。恢复 Windows 发版时改回 push 触发并同步本断言。
+  assert.match(workflow, /^on:\r?\n  workflow_dispatch:/m);
+  assert.doesNotMatch(workflow, /^  push:/m);
+  assert.doesNotMatch(workflow, /^  pull_request:/m);
   assert.match(workflow, /^  verify:/m);
   assert.match(workflow, /needs: verify/);
   assert.match(workflow, /github\.ref == 'refs\/heads\/master'/);
