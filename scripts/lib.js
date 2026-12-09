@@ -1927,6 +1927,15 @@ function migrateAccountIdentities(dataDir) {
   const parsedRecords = [];
   const identityKeys = new Map(); // 'n:昵称' / 'u:UIN' / 'p:手机号' -> uid
   const PHONE_UID = /^\d{8,15}$/;
+  // 手机号优先取 account.phoneNumber，缺省时从 accessToken 推导（旧格式记录
+  // 的 account 里往往没有 phoneNumber，token 是唯一可靠来源）。
+  const phoneOf = (info) => {
+    if (info.phone) return info.phone;
+    try {
+      const auth = info.raw && info.raw.auth;
+      return (auth && wdCompatTokenPhone(wdCompatAuthToken(auth))) || '';
+    } catch (_) { return ''; }
+  };
   for (const name of names) {
     const info = parseAuthFile(path.join(dir, name), { strict: false });
     if (!info) continue;
@@ -1934,7 +1943,7 @@ function migrateAccountIdentities(dataDir) {
     // 身份索引只收录「非手机号 uid」的记录（uuid / wdent_ 哈希都是新格式）；
     // 个人账号的 accountId 恒等于 uid（accountIdentity 的约定），不能拿它区分新旧。
     if (!PHONE_UID.test(String(info.uid))) {
-      for (const [prefix, value] of [['n:', info.nickname], ['u:', info.uin], ['p:', info.phone]]) {
+      for (const [prefix, value] of [['n:', info.nickname], ['u:', info.uin], ['p:', phoneOf(info)]]) {
         if (value) identityKeys.set(prefix + value, info.uid);
       }
     }
@@ -1946,8 +1955,9 @@ function migrateAccountIdentities(dataDir) {
     if (info.accountId === info.uid && PHONE_UID.test(String(info.uid))) {
       // 旧格式：uid 即登录手机号。仅当能按手机号/UIN/昵称对上目录里已有的
       // 新格式记录时才走归档（改名为 .legacy.* 备份，不删数据，可恢复）。
+      // 注意旧格式把手机号明文存成昵称，昵称键对不上是常态，手机号键才是主路径。
       const mapped =
-        (info.phone && identityKeys.get('p:' + info.phone)) ||
+        (phoneOf(info) && identityKeys.get('p:' + phoneOf(info))) ||
         (info.uin && identityKeys.get('u:' + info.uin)) ||
         (info.nickname ? identityKeys.get('n:' + info.nickname) : null);
       if (!mapped || mapped === info.uid) continue;
