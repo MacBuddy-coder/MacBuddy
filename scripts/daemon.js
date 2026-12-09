@@ -240,6 +240,7 @@ const { PROFILES, getProfile, profileDataDir, listInstalledModelSources, sharedD
 const accountBridge = require('./account-bridge.js');
 const plat = require('./platform.js');
 const { readWorkBuddyTarget } = require('./workbuddy-target.js');
+const { discoverMacClients, macScanRoots, resolveMacAppBinary, scanRootForApps } = require('./mac-client-discovery.js');
 const { BINDING, createRendererApiBridge, rendererBridgeSource } = require('./renderer-api-bridge.js');
 const { createCodeBuddyNative } = require('./codebuddy-native.js');
 const { recoverNativeSession } = require('./codebuddy-native-recovery.js');
@@ -2229,7 +2230,9 @@ function selectUpdateAsset(source, rel) {
     validateAssetUrl(asset.browser_download_url)
   );
   if (!IS_WIN) {
-    const asset = selectReleaseAsset(rel, { profileId: PROFILE.id, dmg: true });
+    // macOS 走 dmg：按宿主架构优先匹配 -arm64 / -x64，其次 universal，最后无后缀，
+    // 避免 Apple Silicon 装上 x64 包（或反之）。
+    const asset = selectReleaseAsset(rel, { profileId: PROFILE.id, dmg: true, arch: process.arch });
     if (!asset) return null;
     const url = String(asset.browser_download_url || '');
     return url.startsWith(source.downloadRoot + '/') && validateAssetUrl(url) ? asset : null;
@@ -3971,7 +3974,14 @@ function injectionInstallationRoot(profile) {
   if (!binary) return '';
   const app = /^(.+?\.app)[\\/]Contents[\\/]/i.exec(binary);
   if (app) return app[1];
-  return path.dirname(binary);
+  // 不能用 path.dirname：它跟随运行平台，macOS/Linux 上会把 Windows 的
+  // `C:\Program Files\...\WorkBuddyAI.exe` 当成单个文件名而返回 "."，
+  // 导致跨平台校验 Windows 目标时静默失效。改为与运行平台无关的纯字符串推导。
+  const trimmed = binary.replace(/[\\/]+$/, '');
+  const cut = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  if (cut < 0) return '';
+  // 根目录（"/" 或 "C:\"）保留分隔符，避免退化成空串后被当成"无安装根"。
+  return cut === 0 ? trimmed.slice(0, 1) : trimmed.slice(0, cut);
 }
 
 function parseInjectionUrl(value) {
@@ -4712,6 +4722,38 @@ async function readRendererAccountSnapshot(expectedUid) {
 }
 
 const WORKBUDDY_TARGET = IS_WIN ? null : readWorkBuddyTarget({ dataDir: DATA_DIR, profileId: PROFILE.id });
+
+/**
+ * macOS：解析客户端 .app 与主程序位置。
+ * 优先级：workbuddy-target.json / WBSWITCH_WORKBUDDY_BIN > 官方路径 > 有界发现。
+ * 官方路径可用时不做任何扫描，保持既有行为与启动开销；只有在官方路径缺失
+ * （客户端被装到 ~/Applications、外接卷 /Volumes 或企业版自定义目录）时才启用
+ * 发现，且只扫根目录与一级子目录，代价与 Windows 端盘根扫描同量级。
+ */
+function resolveMacClient() {
+  if (WORKBUDDY_TARGET && WORKBUDDY_TARGET.binary) {
+    const binary = WORKBUDDY_TARGET.binary;
+    return { appPath: path.resolve(binary, '../../..'), binary, source: 'configured' };
+  }
+  const officialBinary = resolveMacAppBinary(PROFILE.appPath);
+  if (officialBinary) return { appPath: PROFILE.appPath, binary: officialBinary, source: 'official' };
+  try {
+    const result = discoverMacClients({ profileId: PROFILE.id });
+    if (result.preferred) {
+      const extra = result.ambiguous ? `（共 ${result.candidates.length} 个候选，按优先级选取）` : '';
+      log(`[client] 官方路径不可用，已发现 ${PROFILE.id} 客户端: ${result.preferred.appPath}${extra}`);
+      return { appPath: result.preferred.appPath, binary: result.preferred.binary, source: 'discovered' };
+    }
+    log(`[client] 未发现 ${PROFILE.id} 客户端（已扫描: ${result.roots.join(', ')}）`);
+  } catch (error) {
+    log(`[client] 客户端发现失败，回退官方路径: ${(error && error.message) || error}`);
+  }
+  // 保持原有报错语义：后续流程会提示「未找到 WorkBuddy 可执行文件: <官方路径>」。
+  return { appPath: PROFILE.appPath, binary: `${PROFILE.appPath}/Contents/MacOS/Electron`, source: 'fallback' };
+}
+
+const MAC_CLIENT = IS_MAC ? resolveMacClient() : null;
+
 // 三平台的应用标识（WORKBUDDY_BINARY 用于 pgrep/pkill 精确匹配与直接启动）：
 //   macOS  : 二进制在 <X.app>/Contents/MacOS/Electron，WORKBUDDY_APP 是 .app 包路径
 //   Linux  : 没有 .app 包，二进制就是安装目录里的 Electron 主程序（实测 /opt/WorkBuddy/workbuddy），
@@ -4721,12 +4763,12 @@ const WORKBUDDY_APP = IS_WIN
   ? ''
   : IS_LINUX
     ? path.dirname(WORKBUDDY_TARGET.binary || PROFILE.appPath)
-    : (WORKBUDDY_TARGET.binary ? path.resolve(WORKBUDDY_TARGET.binary, '../../..') : PROFILE.appPath);
+    : MAC_CLIENT.appPath;
 const WORKBUDDY_BINARY = IS_WIN
   ? ''
   : IS_LINUX
     ? (WORKBUDDY_TARGET.binary || PROFILE.appPath)
-    : `${WORKBUDDY_APP}/Contents/MacOS/Electron`;
+    : MAC_CLIENT.binary;
 const WORKBUDDY_APP_NAME = IS_WIN
   ? ''
   : IS_LINUX
@@ -5095,6 +5137,13 @@ async function quitWorkBuddy() {
 function findWorkDaddyApp() {
   if (!IS_MAC) return null;
   const appPackageName = WORKDADDY_INSTALL_NAME + '.app';
+  const hasLauncher = (appPath) => {
+    try {
+      return fs.existsSync(path.join(appPath, 'Contents', 'MacOS', 'launcher'));
+    } catch (_) {
+      return false;
+    }
+  };
   const cands = [
     path.join('/Applications', appPackageName),
     path.join(os.homedir(), 'Applications', appPackageName),
@@ -5104,9 +5153,25 @@ function findWorkDaddyApp() {
     path.join(__dirname, '..', '..', 'workbuddy-switch', appPackageName),
   ];
   for (const c of cands) {
-    try {
-      if (fs.existsSync(path.join(c, 'Contents', 'MacOS', 'launcher'))) return c;
-    } catch (_) {}
+    if (hasLauncher(c)) return c;
+  }
+  // 兜底：固定路径都没命中时做一次有界扫描（根目录 + 一级子目录），
+  // 覆盖「启动器被挪到外接卷 / 企业分发目录」的场景。命中多个时取优先级最高的一个。
+  try {
+    const wanted = new Set([appPackageName.toLowerCase(), 'workdaddy.app']);
+    const hits = [];
+    for (const root of macScanRoots()) {
+      for (const hit of scanRootForApps(root)) {
+        if (!wanted.has(path.basename(hit.appPath).toLowerCase())) continue;
+        if (hasLauncher(hit.appPath)) hits.push(hit.appPath);
+      }
+    }
+    if (hits.length) {
+      log(`[launcher] 固定路径未命中，已发现 WorkDaddy 启动器: ${hits[0]}`);
+      return hits[0];
+    }
+  } catch (error) {
+    log(`[launcher] 启动器发现失败: ${(error && error.message) || error}`);
   }
   return null;
 }
@@ -6603,6 +6668,7 @@ const INJECT_SOURCE_FILES = [
   'renderer-api-bridge.js',
   'inject.js',
   'automation-picker.js',
+  'capsule-ui.js',
   'picker-internal.js',
   'assets/workdaddy-app-icon-source.svg',
   'assets/workdaddy-logo.svg',
@@ -6634,8 +6700,15 @@ function buildInjectScript() {
   if (!injectScript.includes(anchor)) {
     throw new Error('自动化拾取器注入锚点不存在');
   }
+  // 拼接一律用函数式替换：被拼进去的源码里只要出现 $& / $' / $` / $$ / $n，
+  // 字符串替换就会把它当成替换模式展开（$' 等于锚点之后的全部内容），
+  // 整份注入脚本会被静默损坏。capsule-ui.js 里就有 '__reactFiber$' 这种写法。
+  const spliceBeforeAnchor = (code) => {
+    if (!injectScript.includes(anchor)) throw new Error('注入锚点不存在');
+    injectScript = injectScript.replace(anchor, () => code + '\n' + anchor);
+  };
   const automationPickerCode = fs.readFileSync(path.join(__dirname, 'automation-picker.js'), 'utf8');
-  injectScript = injectScript.replace(anchor, automationPickerCode + '\n' + anchor);
+  spliceBeforeAnchor(automationPickerCode);
   // 内部调试模块（元素检查/DevTools）：picker-internal.js 存在才注入（git 不跟踪，
   // 他人环境无此文件 → 隐藏入口的拾取按钮点击会报错，符合预期，不影响面板其他功能）。
   // 注入位置：放进 build() 函数体末尾（与面板共享闭包作用域：root/toast/esc 等），
@@ -6646,7 +6719,23 @@ function buildInjectScript() {
     if (!injectScript.includes(anchor)) {
       throw new Error('picker-internal.js 注入锚点不存在');
     }
-    injectScript = injectScript.replace(anchor, pickerCode + '\n' + anchor);
+    spliceBeforeAnchor(pickerCode);
+  }
+  // wb-capsule UI（上下文/缓存胶囊 + 增强模型菜单）：同样 splice 进 build() 闭包，
+  // 复用 registerDisposer / listen，清理随 __wbsWidget.destroy() 一起回收。
+  // codebuddy 暂不启用：它的模型选择器结构与 workbuddy 不同，capsule 的 fiber 遍历会落空。
+  if (PROFILE.kind !== 'codebuddy') {
+    // 不能用 require：buildInjectScript 会被 injection-target.test.js 抽出来在 vm 沙箱里执行，
+    // 沙箱只提供 fs / path / URL / __dirname。直接读源码编译，并且每次重建都重读，
+    // 这样 capsule-ui.js 的 mtime 变化能通过 INJECT_SOURCE_FILES 签名立即生效。
+    const capsuleUiSource = fs.readFileSync(path.join(__dirname, 'capsule-ui.js'), 'utf8');
+    const capsuleModuleBox = { exports: {} };
+    new Function('module', 'exports', capsuleUiSource)(capsuleModuleBox, capsuleModuleBox.exports);
+    const capsuleModule = capsuleModuleBox.exports.buildCapsuleUiModule();
+    spliceBeforeAnchor(
+      'var __wbsCapsuleUi = ' + capsuleModule.script + ';\n' +
+      'registerDisposer(function () { try { if (__wbsCapsuleUi && typeof __wbsCapsuleUi.cleanup === "function") __wbsCapsuleUi.cleanup(); } catch (_) {} });'
+    );
   }
   // 组件内通过 fetch 调用本机 API，注入时写入实际端口
   // Only WorkDaddy's source uses this private HTML sink. Never replace the
@@ -6701,6 +6790,127 @@ function injectWidgetManual() {
   });
   return manualInjectPromise;
 }
+
+// ---------------------------------------------------------------------------
+// wb-capsule 遥测推送（上下文/缓存胶囊的数据源）
+//
+// 只做「下行」：把 capsule-telemetry.js 解析出的会话用量推给页面里的
+// window.__wbCapsuleUpdate。上行链路已随面板的更新入口一起移除（见下方说明）。
+//
+// 放在 injectWidgetManual 之后是有意的：injection-target.test.js 会把
+// 「INJECT_SOURCE_FILES → injectWidgetManual」整段抽出来在只含 fs/path/URL/__dirname
+// 的 vm 沙箱里执行，这里引用的 cdp / cdpSend / log 不能落进那段。
+// ---------------------------------------------------------------------------
+
+const capsuleTelemetry = require('./capsule-telemetry.js');
+
+/** 与 capsule 原实现一致：now 按 10s 分桶，避免每轮都因时间戳变化而重推。 */
+const CAPSULE_SIG_BUCKET_MS = 10000;
+const CAPSULE_PUSH_INTERVAL_MS = 3000;
+
+/**
+ * 页面侧探测：只取「当前会话 id」和「当前模型上下文窗口」。
+ * 会话 id 优先用 workdaddy 自己的适配器/兼容层（与暂存、自动化用的是同一口径），
+ * 兜底才走 conversationControllers；capsule 原实现是遍历 fiber 找固定组件名，
+ * 客户端改版即失效。
+ */
+const CAPSULE_PROBE_EXPR = `(() => {
+  const compat = window.__wbsWorkBuddyCompat;
+  const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const pick = (value) => (typeof value === 'string' && uuidRe.test(value) ? value : null);
+  let sessionId = null;
+  try { sessionId = pick(window.__wbsAdapter && window.__wbsAdapter.currentActiveSessionId); } catch (_) {}
+  if (!sessionId && compat && typeof compat.getSelectedConversationId === 'function') {
+    try { sessionId = pick(compat.getSelectedConversationId(document)); } catch (_) {}
+  }
+  if (!sessionId && compat && typeof compat.findConversationControllers === 'function') {
+    try {
+      const list = compat.findConversationControllers(document) || [];
+      for (const item of list) {
+        const id = pick(item && item.conversationId);
+        if (id) { sessionId = id; break; }
+      }
+    } catch (_) {}
+  }
+  let maxTokens = null;
+  const trigger = document.querySelector('.cr-model-selector__trigger');
+  if (trigger) {
+    const fk = Object.keys(trigger).find((k) => k.indexOf('__reactFiber$') === 0);
+    let cur = fk ? trigger[fk] : null;
+    for (let i = 0; i < 35 && cur; i++, cur = cur.return) {
+      const prov = cur.memoizedProps && cur.memoizedProps.provider;
+      if (prov && prov.selectedModel) {
+        const sel = prov.selectedModel;
+        const full = Array.isArray(prov.options) ? prov.options.find((o) => o.id === sel.id) : null;
+        const win = (full && full.selectedContextWindow) || sel.maxInputTokens || (full && full.maxInputTokens) || null;
+        maxTokens = Number(win) > 0 ? Number(win) : null;
+        break;
+      }
+    }
+  }
+  return { installed: window.__wbCapsuleVersion || null, instance: window.__wbCapsuleInstance || null, sessionId, maxTokens };
+})()`;
+
+let capsulePushSig = '';
+let capsulePushBusy = false;
+let capsuleInstalledSeen = null;
+let capsuleInstanceSeen = null;
+
+/**
+ * 推一次遥测。任何失败都静默：胶囊是增强功能，绝不能因为它拖垮主链路或刷日志。
+ * @param {boolean} force 忽略签名去重（重新注入/换会话后用）
+ */
+async function pushCapsuleTelemetry(force = false) {
+  if (PROFILE.kind === 'codebuddy') return false;
+  if (!cdp.connected || capsulePushBusy) return false;
+  capsulePushBusy = true;
+  try {
+    const probe = await cdpSend('Runtime.evaluate', {
+      expression: CAPSULE_PROBE_EXPR,
+      returnByValue: true,
+    });
+    const state = probe && probe.result && probe.result.value;
+    // UI 未挂载（页面还没注入、或已切到别的 target）时不推，等 injectWidget 自己补种。
+    if (!state || !state.installed) { capsuleInstalledSeen = null; capsuleInstanceSeen = null; return false; }
+    // 重新注入 / 换 target / 客户端重启后 UI 是全新的，签名缓存必须作废，否则新 UI 会一直空着。
+    // 单看 installed（版本号）不够：客户端重启后版本相同，但页面已经是新实例。
+    const forceNow = force || state.installed !== capsuleInstalledSeen || state.instance !== capsuleInstanceSeen;
+    capsuleInstalledSeen = state.installed;
+    capsuleInstanceSeen = state.instance;
+
+    const telemetry = capsuleTelemetry.readSessionTelemetry(state.sessionId || null, {
+      dataRoot: PROFILE.dataRoot,
+      sessionDb: PROFILE.sessionDb,
+      kind: PROFILE.kind,
+      fallbackMaxTokens: Number(state.maxTokens) > 0
+        ? Number(state.maxTokens)
+        : capsuleTelemetry.DEFAULT_MAX_TOKENS,
+    });
+    const sig = JSON.stringify({ ...telemetry, now: Math.floor(telemetry.now / CAPSULE_SIG_BUCKET_MS) });
+    if (!forceNow && sig === capsulePushSig) return false;
+    capsulePushSig = sig;
+    await cdpSend('Runtime.evaluate', {
+      expression: 'window.__wbCapsuleUpdate && window.__wbCapsuleUpdate(' + JSON.stringify(telemetry) + ')',
+      returnByValue: true,
+    });
+    return true;
+  } catch (_) {
+    return false;
+  } finally {
+    capsulePushBusy = false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// wb-capsule 上行：已按「独立二开」要求整体移除。
+//
+// 原来这里有两条链路：
+//   1. 页面里的「更新」按钮 → __wbCapsuleAction → workdaddy 的 checkUpdate / downloadUpdate / applyUpdate；
+//   2. workdaddy 更新状态 → capsuleUpdateMeta() → window.__wbCapsuleUpdateMeta。
+// 面板不再提供自更新入口（capsule-ui.js 已删掉按钮、徽标与两个钩子），
+// 因此 pollCapsuleAction / pushCapsuleUpdateMeta 及其探测表达式一并删除，
+// 只保留 pushCapsuleTelemetry 的遥测下行。workdaddy 自身的更新面板不受影响。
+// ---------------------------------------------------------------------------
 
 async function readCdpTargets() {
   if (!cdp.port) return [];
@@ -17976,6 +18186,18 @@ try { removeStaleUpdatePartials(UPDATE_DIR); } catch (_) {}
 setTimeout(() => { checkUpdate(true).catch(() => {}); }, 8000);
 updateTimer = setInterval(() => { checkUpdate(false).catch(() => {}); }, UPDATE_CHECK_INTERVAL);
 updateTimer.unref && updateTimer.unref();
+
+// wb-capsule：3s 一轮，只做遥测下行（带签名去重 + 实例判据）。
+// 与其它常驻定时器一样 unref，避免在 daemon 收尾时拖住进程退出。
+if (PROFILE.kind !== 'codebuddy') {
+  setTimeout(() => {
+    pushCapsuleTelemetry(true).catch(() => {});
+  }, 2500);
+  const capsuleTimer = setInterval(() => {
+    pushCapsuleTelemetry(false).catch(() => {});
+  }, CAPSULE_PUSH_INTERVAL_MS);
+  capsuleTimer.unref && capsuleTimer.unref();
+}
 
 process.on('SIGTERM', () => {
   try { daemonExitIntent.writeIntent(DATA_DIR, 'stop', { signal: 'SIGTERM' }); } catch (_) {}

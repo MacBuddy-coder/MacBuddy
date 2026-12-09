@@ -273,6 +273,9 @@ const BUILD_RUNTIME_FILES = [
   'growth-daily.js', 'atomic-file-write.js', 'client-launch-settings.js',
   'client-temp.js', 'workbuddy-launch-env.js', 'ui-port.js', 'checkin-result.js',
   'lib.js', 'platform.js', 'profiles.js', 'workbuddy-target.js', 'cdp-targets.js',
+  'mac-client-discovery.js',
+  'capsule-telemetry.js',
+  'capsule-ui.js',
   'sentry-report.js', 'usage-report.js', 'update-service.js', 'watchdog.js',
   'install.sh', 'relaunch-with-cdp.sh', 'uninstall.sh', 'apply-update.sh',
 ];

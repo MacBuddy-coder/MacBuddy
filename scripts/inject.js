@@ -15291,6 +15291,21 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     listen(window, 'workdaddy:panel-open', panelOpenBridge);
     registerDisposer(function () { try { window.removeEventListener('workdaddy:panel-open', panelOpenBridge); } catch (_) {} });
 
+    // wb-capsule 弹层开合：capsule 的 portal z-index(2147483640) 低于 FAB(2147483647)，
+    // 而模型选择器就在输入框右下角，弹层向上展开必然与 FAB 重叠，不让位会被盖住并吃掉点击。
+    // 用独立类名而不是复用 is-area-hidden，避免与 syncFabAreaHidden 的状态机互相覆盖。
+    var capsuleCoverBridge = function (event) {
+      var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : {};
+      var node = root && root.querySelector ? root.querySelector('.wbs-fab') : null;
+      if (node) node.classList.toggle('is-capsule-covered', !!detail.open);
+    };
+    listen(window, 'workdaddy:capsule-popover', capsuleCoverBridge);
+    registerDisposer(function () {
+      try { window.removeEventListener('workdaddy:capsule-popover', capsuleCoverBridge); } catch (_) {}
+      var node = root && root.querySelector ? root.querySelector('.wbs-fab') : null;
+      if (node) node.classList.remove('is-capsule-covered');
+    });
+
     // 登录新账号：弹窗二选一 —— 方法一 假退出当前账号 / 方法二 无感登录
     if (logoutBtn) logoutBtn.addEventListener('click', function () {
       if (this.disabled) return;
@@ -21655,6 +21670,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     '@keyframes wbs-sleep-pulse{0%,100%{box-shadow:0 0 5px 1px rgba(46,229,157,.6)}50%{box-shadow:0 0 13px 4px rgba(46,229,157,.95)}}',
     '@keyframes wbs-sleep-pulse-amber{0%,100%{box-shadow:0 0 5px 1px rgba(255,176,58,.6)}50%{box-shadow:0 0 13px 4px rgba(255,176,58,.95)}}',
     '.wbs-fab.hidden,.wbs-fab.is-area-hidden{display:none}',
+    '.wbs-fab.is-capsule-covered{opacity:0!important;pointer-events:none!important}',
     '.wbs-fab .click{position:relative;transition:transform .22s cubic-bezier(.22,1,.36,1)}',
     '.wbs-fab .click > span:not(.wbs-fab-antenna){display:none}',
     '.wbs-fab .button.shadow{display:none}',

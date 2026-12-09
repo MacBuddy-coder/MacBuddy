@@ -37,6 +37,9 @@ fi
 PRODUCT_FIELDS="$(node -e 'const { getBuildProduct } = require("./scripts/profiles.js"); const p = getBuildProduct(process.argv[1]); console.log([p.packageName, p.productName, p.macBundleId, p.dmgLayout].join("\t"));' "$PROFILE")"
 IFS=$'\t' read -r PACKAGE_NAME PACKAGE_APP_NAME MAC_BUNDLE_ID DMG_LAYOUT <<< "$PRODUCT_FIELDS"
 OUT="release/macos/${PACKAGE_NAME}-${VERSION}.dmg"
+# release/ 被 .gitignore 忽略，干净 clone / CI 下不存在。Windows 侧有 mkdir -p release/windows，
+# mac 侧此前缺失 —— 最后一步 hdiutil convert 会报「无此文件或目录」，前面所有工作全部白做。
+mkdir -p "$(dirname "$OUT")"
 DSSTORE_FALLBACK="scripts/assets/dmg-layout/${DMG_LAYOUT}"
 node -e "require('./scripts/profiles.js').validateBuildInputs(process.cwd(), 'macos')"
 
@@ -183,7 +186,10 @@ if old in source:
     source = source.replace(old, new, 1)
 elif new not in source:
     raise SystemExit('macOS launcher 缺少 profile 环境变量兜底修复锚点')
-path.write_text(source, encoding='utf-8', newline='')
+# 不能用 Path.write_text(..., newline='')：该参数是 Python 3.10+ 才有的，
+# macOS 系统自带的 /usr/bin/python3 常为 3.9，会直接 TypeError 让整条构建链失败。
+# 写字节流既跨版本又完全不做换行转换，与 newline='' 的语义等价。
+path.write_bytes(source.encode('utf-8'))
 PY
 # 企业版可能在 /Applications 下使用不同的 .app 名称。把官方路径优先、
 # profile 过滤的自动发现逻辑同步进产物 launcher；这样壳内 launcher 与
@@ -350,7 +356,9 @@ python3 - "$PACKAGE_APP/Contents/MacOS/launcher" "$PACKAGE_APP_NAME" <<'PYBRAND'
 from pathlib import Path
 import sys
 file, brand = Path(sys.argv[1]), sys.argv[2]
-text = file.read_text()
+# 显式 UTF-8：launcher 含中文，read_text()/write_text() 不带 encoding 时按 locale 猜，
+# CI / SSH 会话里 LANG 未设就会 UnicodeDecodeError 直接中断构建。
+text = file.read_text(encoding='utf-8')
 if brand.startswith('CodeDaddy'):
     marker = '# VPC/便携版可把 app 路径写到数据目录的 workbuddy-target.json；环境变量优先。'
     guard = '''if ! "$NODE_BIN" -e "require('node:sqlite')" >/dev/null 2>&1; then
@@ -362,17 +370,18 @@ fi
         raise SystemExit('macOS launcher 缺少 Node.js 能力检查插入点')
     text = text.replace(marker, guard + marker, 1)
 text = text.replace('notify "WorkDaddy"', 'notify "' + brand + '"').replace('with title "WorkDaddy"', 'with title "' + brand + '"')
-file.write_text(text)
+file.write_bytes(text.encode('utf-8'))
 PYBRAND
 /usr/libexec/PlistBuddy -c "Set :CFBundleName $PACKAGE_APP_NAME" "$PACKAGE_APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $PACKAGE_APP_NAME" "$PACKAGE_APP/Contents/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string $PACKAGE_APP_NAME" "$PACKAGE_APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $MAC_BUNDLE_ID" "$PACKAGE_APP/Contents/Info.plist"
 # LaunchServices must own the target app identity, rather than inheriting the shell launcher.
-python3 - "$PACKAGE_APP/Contents/MacOS/launcher" <<'PY'
+python3 - "$PACKAGE_APP/Contents/MacOS/launcher" "$PACKAGE_APP_NAME" <<'PY'
 import sys
 from pathlib import Path
 p = Path(sys.argv[1])
-s = p.read_text()
+brand = sys.argv[2]
+s = p.read_text(encoding='utf-8')
 old = 'nohup "$APP_BIN" --remote-debugging-port="$PORT" >/dev/null 2>&1 &\ndisown 2>/dev/null || true'
 new = '''TARGET_APP_BUNDLE="${APP_BIN%/Contents/MacOS/*}"
 if [ "$TARGET_APP_BUNDLE" = "$APP_BIN" ] || [ ! -d "$TARGET_APP_BUNDLE" ]; then
@@ -388,9 +397,16 @@ if ! /usr/bin/open -a "$TARGET_APP_BUNDLE" "${OPEN_ARGS[@]}"; then
   notify "WorkDaddy" "无法启动 WorkBuddy，请重试"
   exit 1
 fi'''
-if old not in s and new not in s:
+# 上面的 PYBRAND 已经把壳内所有 notify "WorkDaddy" 改成了产品品牌，
+# 所以「壳已打过补丁」不能靠精确匹配 new 判断 —— 那样只有品牌恰好是
+# WorkDaddy 的 workbuddy-cn 能通过，WorkDaddy AI / CodeDaddy CN / CodeDaddy
+# 三个产品会全部构建失败。改用结构标记判定，并把插入文案同步成当前品牌。
+new = new.replace('notify "WorkDaddy"', 'notify "' + brand + '"')
+if old in s:
+    s = s.replace(old, new)
+elif 'TARGET_APP_BUNDLE' not in s:
     raise SystemExit('macOS launcher 缺少应用启动锚点')
-p.write_text(s.replace(old, new))
+p.write_bytes(s.encode('utf-8'))
 PY
 # 注入完成后把目标 WorkBuddy 置前台，避免复用已有 CDP 时 Dock 仍停留在启动器上。
 python3 - "$PACKAGE_APP/Contents/MacOS/launcher" <<'PY'
