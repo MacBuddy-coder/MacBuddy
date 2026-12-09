@@ -1,11 +1,10 @@
-# WorkDaddy-M87（社区维护分支）
+# WorkDaddy
 
-WorkBuddy / CodeBuddy 桌面端增强助手修复更新分支，一套运行时构建 **WorkDaddy**、**WorkDaddy AI**、**CodeDaddy CN**、**CodeDaddy** 四个产品：多账号独立备份与账号池互通、点切即用；免打扰模式让 AI 无人值守跑长任务；跨账号会话迁移、异常中断自动续接；暂存/快捷提示词；毛玻璃主题与更多实用功能，账号与配置全部留在本机。本机回环 CDP 注入。
+WorkBuddy / CodeBuddy 桌面端增强助手，一套运行时构建 **WorkDaddy**、**WorkDaddy AI**、**CodeDaddy CN**、**CodeDaddy** 四个产品：多账号独立备份与账号池互通、点切即用；免打扰模式让 AI 无人值守跑长任务；跨账号会话迁移、异常中断自动续接；暂存/快捷提示词；毛玻璃主题与更多实用功能，账号与配置全部留在本机。本机回环 CDP 注入。
 
-本仓库基于本机安装版 **1.2.23** 的完整源码重建，用于在原作者停止维护后继续修复与安全维护。
+本仓库基于本机安装版 **1.2.23** 的完整源码重建，持续修复与安全维护。
 
-- 项目仓库：https://github.com/M87shaonv/workdaddy-M87
-- 上游状态：原上游仓库已不可用，本仓库为独立维护分支。
+- 项目仓库：https://github.com/MacBuddy-coder/MacBuddy
 - 当前版本：`5.2.0.7`（`DAEMON_BUILD_ID = release-5.2.0.7-codedaddy-parity-and-update-recovery`）
 - 产品矩阵（`scripts/profiles.js` 的 `BUILD_PRODUCTS`，四项固定）：`workbuddy-cn` → WorkDaddy、`workbuddy-ai` → WorkDaddy AI、`codebuddy-cn` → CodeDaddy CN、`codebuddy-intl` → CodeDaddy
 - 源码目录：`scripts/`（纯 Node.js / 浏览器 JavaScript，无构建期打包）
@@ -107,7 +106,7 @@ git config core.hooksPath .githooks
 
 ## 许可
 
-本项目沿用上游 **GNU Affero General Public License v3.0 or later（AGPL-3.0-or-later）**。上游原始许可声明（含版权署名与中文声明，已原样保留）见 `LICENSE`，GNU AGPL v3 全文见 `LICENSE.AGPL-3.0.txt`，本分支的修改说明见 `NOTICE`。
+本项目采用 **GNU Affero General Public License v3.0 or later（AGPL-3.0-or-later）**。许可声明见 `LICENSE`，GNU AGPL v3 全文见 `LICENSE.AGPL-3.0.txt`，修改说明见 `NOTICE`。
 
 AGPL 允许使用、修改、分发和商业使用，但有义务：
 

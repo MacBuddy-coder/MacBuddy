@@ -357,7 +357,7 @@ const primaryAccountStore = createPrimaryAccountStore(DATA_DIR, (uid) => fs.exis
 // 版本号：改动 daemon/inject/theme-patches/builtin 资产后递增，launcher 检测到运行中版本不一致会强制用 app 内置代码重启
 // 0.6.6：品牌 HelloBuddy→WorkDaddy 期间版本号未递增，旧 HelloBuddy daemon 会被 launcher 误判为"同版本"而不重启，导致旧代码继续注入；递增后强制升级
 // 0.6.7：新增「关于」tab（/api/about + __WBS_VERSION__ 注入）；必须递增，否则旧 daemon 不重启、面板看不到关于页
-// 0.6.8：关于页精简（只留版本 + GitHub 链接），仓库改为 github.com/M87shaonv/workdaddy-M87，去掉 logo/原理/平台/运行时
+// 0.6.8：关于页精简（只留版本 + GitHub 链接），去掉 logo/原理/平台/运行时
 // 1.0.0：正式统一版本号（Info.plist / daemon / dmg 对齐 1.0.0），关于页改单行紧凑布局
 // 1.0.1：自动更新（业界标准链路：GitHub Releases API 检查 → dmg 下载+SHA256 校验 → 辅助脚本替换 → relaunch）
 // 1.0.2：代码块容器 /.cb-markdown-pre-container 毛玻璃 + chat widget 容器毛玻璃 + 表头半透明（theme-patches patch-77/78）
@@ -846,10 +846,10 @@ async function selectCdpPort(logFn = log) {
  * 面板红点提示 → 用户点更新 → daemon 下载 dmg + SHA-256 校验 → 挂载拷贝出新 app →
  * 写 apply-update.sh 由独立脚本接管替换（运行中的 app 无法自删，必须由外部脚本完成）→ relaunch。
  */
-const UPDATE_REPO = process.env.WBSWITCH_UPDATE_REPO || 'M87shaonv/workdaddy-M87';
+const UPDATE_REPO = process.env.WBSWITCH_UPDATE_REPO || 'MacBuddy-coder/MacBuddy';
 // Gitee 镜像可能使用不同的 owner/repo；默认与 GitHub 相同，可用环境变量单独指定。
 const UPDATE_GITEE_REPO = process.env.WBSWITCH_GITEE_REPO || UPDATE_REPO;
-// 远程更新源为本仓库（M87shaonv/workdaddy-M87）的 GitHub Releases：
+// 远程更新源为本仓库（MacBuddy-coder/MacBuddy）的 GitHub Releases：
 // 只有 Release tag 版本严格高于 DAEMON_VERSION 才会提示更新，安装包与
 // SHA256SUMS.txt 全部由本仓库发布流水线生成，不读取任何第三方地址。
 // 更新源降级链：GitHub 优先，请求失败（超时/非 200/解析失败）自动降级 Gitee 国内镜像。
@@ -17140,7 +17140,7 @@ function handleApi(req, res) {
       version: DAEMON_VERSION,
       appVersion: appVersion,
       license: 'AGPL-3.0',
-      repository: 'https://github.com/M87shaonv/workdaddy-M87',
+      repository: 'https://github.com/MacBuddy-coder/MacBuddy',
       principle: '本机回环 CDP 注入 · 不改官方安装包',
       platform: IS_WIN ? 'Windows 10+（x64）' : IS_MAC ? 'macOS 11+' : 'Linux',
       author: WORKDADDY_INSTALL_NAME,
