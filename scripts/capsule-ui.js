@@ -36,7 +36,7 @@
  * 客户端重启后版本号不变，但页面已经是全新的，旧的状态推送会被签名去重吃掉。
  */
 
-const UI_VERSION = 'wb-capsule-1.6.6';
+const UI_VERSION = 'wb-capsule-1.6.7';
 
 function buildCapsuleUiModule() {
   const script = `(() => {
@@ -125,6 +125,9 @@ function buildCapsuleUiModule() {
       acctCompact: false,
       // 展开状态下量到的账号名宽度，收起后靠它判断何时能重新展开
       acctNameWidth: 0,
+      // 上一次尝试拉取账号的时间：daemon 未就绪时首次拉取会失败，
+      // 之后由 ensureMounted 随 DOM 变化按最小间隔自动重试，直到成功
+      acctAttemptAt: 0,
       closeTimer: null,
       dragging: false,
       dragValueIndex: null,
@@ -1168,6 +1171,18 @@ function buildCapsuleUiModule() {
       return state.acctLoadPromise;
     }
 
+    // 胶囊只在首次挂载时拉一次账号；daemon 恰好没就绪（重启竞态）时那次会失败，
+    // 账号胶囊就永远只剩「账号」占位。这里按最小间隔自动重试：acctData 为空才补拉，
+    // ensureMounted 随页面 DOM 变化高频触发，靠 acctAttemptAt 节流。
+    const ACCT_RETRY_MIN_MS = 30 * 1000;
+    function tryLoadAccounts() {
+      if (state.acctData) return;
+      const now = Date.now();
+      if (state.acctAttemptAt && now - state.acctAttemptAt < ACCT_RETRY_MIN_MS) return;
+      state.acctAttemptAt = now;
+      loadAccounts(false).then(() => renderAcctCapsule()).catch(() => {});
+    }
+
     function renderAcctCapsule() {
       const pill = ctxShadow?.getElementById('acct-pill');
       if (!pill) return;
@@ -1202,22 +1217,34 @@ function buildCapsuleUiModule() {
       if (!pill || !name) return;
       const box = toolbarRight.closest('.cr-input-box') || toolbarRight.parentElement;
       const limit = box.getBoundingClientRect().right - 12;
-      // 工具栏右侧这一组按内容收缩、再靠右对齐：它的左右两边都贴着内容，
-      // 既量不出「伸出去多少」，也量不出「还剩多少」。可用宽度要从外层工具栏量起。
-      // 左侧那一组是 flex:1 的占位容器：右侧收起后它会跟着变宽，紧贴右侧内容，
-      // 直接取它的右边缘会永远得到「刚好放满」。占位容器只看它内部真正可见的按钮。
+      // 可用宽度只能从底栏自身几何推：底栏左缘 + 内边距，减去右侧组之外所有兄弟的「内容宽度」。
+      // 不能用兄弟 rect 的右缘当左边界——有的宿主版本把左侧组整体右对齐（内容紧贴右侧组、
+      // 左边留大片空白），按右缘量会永远得出「刚好放满」，账号名就被永久收起。
+      // 内容宽度（内部可见元素的 min(left)~max(right) 跨度）与摆放位置无关，对两种布局都成立。
       const bar = toolbarRight.parentElement;
-      let leftBound = bar.getBoundingClientRect().left + (parseFloat(getComputedStyle(bar).paddingLeft) || 0);
+      const barRect = bar.getBoundingClientRect();
+      const barCs = getComputedStyle(bar);
+      let usedLeft = (parseFloat(barCs.paddingLeft) || 0) + (parseFloat(barCs.borderLeftWidth) || 0);
       for (const el of bar.children) {
         if (el === toolbarRight) break;
-        if (el.getBoundingClientRect().width <= 0) continue;
-        if (parseFloat(getComputedStyle(el).flexGrow) > 0) {
+        const cs = getComputedStyle(el);
+        const outer = (parseFloat(cs.marginLeft) || 0) + (parseFloat(cs.marginRight) || 0);
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 && outer === 0) continue;
+        let w = rect.width;
+        if (parseFloat(cs.flexGrow) > 0) {
+          // 被 flex 拉伸的占位组：占宽按内部可见内容的内容宽度算，而不是被拉伸后的 rect
+          let lo = Infinity;
+          let hi = 0;
           for (const inner of el.children) {
-            if (inner.getBoundingClientRect().width > 0) leftBound = Math.max(leftBound, inner.getBoundingClientRect().right);
+            const ir = inner.getBoundingClientRect();
+            if (ir.width <= 0) continue;
+            lo = Math.min(lo, ir.left);
+            hi = Math.max(hi, ir.right);
           }
-        } else {
-          leftBound = Math.max(leftBound, el.getBoundingClientRect().right);
+          if (hi > lo) w = hi - lo;
         }
+        usedLeft += w + outer;
       }
       let left = Infinity;
       let right = 0;
@@ -1229,7 +1256,7 @@ function buildCapsuleUiModule() {
       }
       if (right === 0) return;
       const content = right - left;
-      const available = limit - leftBound;
+      const available = limit - barRect.left - usedLeft;
       const overflow = content - available;
       if (state.acctCompact) {
         // 账号名此刻是 display:none，量的是收起前的宽度（11 位脱敏手机号约 77px，上限 104px）
@@ -2279,8 +2306,9 @@ function buildCapsuleUiModule() {
           ctxShadow = built.sr;
           toolbarRight.insertBefore(ctxHost, modelSelector);
           // 胶囊重建后账号面板的锚点已失效；首次挂载时顺带拉一次账号给胶囊显示。
+          // 失败不致命：tryLoadAccounts 会按最小间隔自动重试。
           closeAcctPopover();
-          loadAccounts(false).then(() => renderAcctCapsule()).catch(() => {});
+          tryLoadAccounts();
         }
         // 原生模型菜单打开时必须整体让位。触发者可能是用户 shift+点击，也可能是
         // workdaddy 的 automation-model.js 主动 trigger.click()——后者 capsule 并不知情，
@@ -2304,6 +2332,7 @@ function buildCapsuleUiModule() {
         renderCtxCapsule();
         renderModelCapsuleButton();
         renderAcctCapsule();
+        tryLoadAccounts();
       }
     }
 
