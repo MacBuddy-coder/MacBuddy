@@ -57,28 +57,82 @@ function escapeRegExp(text) {
   return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+// macOS 发布资产可能带架构后缀（<包名>-<版本>-arm64.dmg）。构建脚本给 app 写入
+// LSArchitecturePriority=arm64，但历史 Release 与未来多架构发布都可能并存，
+// 选错架构会让 Apple Silicon 装上 Rosetta 版本甚至完全无法启动。
+function normalizeArch(arch) {
+  const value = String(arch == null ? '' : arch).trim().toLowerCase();
+  if (value === 'arm64' || value === 'aarch64') return 'arm64';
+  if (value === 'x64' || value === 'x86_64' || value === 'amd64') return 'x64';
+  return '';
+}
+
+/**
+ * 判定本次更新要选哪一类资产。
+ * 显式 dmg / portable 始终优先（保持既有调用方与测试契约）。
+ * 只有调用方**显式声明 platform** 时才按平台自动判定 —— 不传 platform 时一律保持
+ * 历史默认（Setup），否则 mac 上的 daemon 调用 `selectReleaseAsset(rel, { profileId })`
+ * 会突然开始找 dmg，把 Windows 链路与既有测试一起打碎。
+ */
+function resolveAssetKind(options) {
+  const opts = options || {};
+  const declared = typeof opts.platform === 'string' && opts.platform.trim() ? opts.platform.trim() : '';
+  const platform = declared || process.platform;
+  if (opts.dmg === true) return { kind: 'dmg', ext: 'dmg', suffix: '', platform };
+  if (opts.portable === true) return { kind: 'portable', ext: 'zip', suffix: 'Portable', platform };
+  if (opts.dmg === false || opts.portable === false) return { kind: 'setup', ext: 'exe', suffix: 'Setup', platform };
+  if (declared && platform === 'darwin') return { kind: 'dmg', ext: 'dmg', suffix: '', platform };
+  return { kind: 'setup', ext: 'exe', suffix: 'Setup', platform };
+}
+
+/**
+ * macOS dmg 名称匹配模式，按优先级排列：
+ *   1) 与宿主架构一致的显式后缀（arm64 / x64）
+ *   2) universal
+ *   3) 无架构后缀（当前 build-mac-dmg.sh 的产物命名）
+ * 其它架构的后缀一律不匹配 —— 宁可不更新，也不能装错架构。
+ */
+function macDmgPatterns(prefixes, version, hostArch) {
+  const head = '^(?:' + prefixes.map(escapeRegExp).join('|') + ')-' + escapeRegExp(version);
+  const arch = normalizeArch(hostArch);
+  const tails = [];
+  if (arch) tails.push('-' + arch);
+  tails.push('-universal', '');
+  return tails.map((tail) => new RegExp(head + tail + '\\.dmg$', 'i'));
+}
+
 // 按 profile 选择 Release 资产：
-//   安装版 *-Setup-<version>.exe；便携版 *-Portable-<version>.zip。
+//   安装版 *-Setup-<version>.exe；便携版 *-Portable-<version>.zip；
+//   macOS *-<version>.dmg（可带 -arm64 / -x64 / -universal 架构后缀）。
 function selectReleaseAsset(release, options) {
   const opts = options || {};
   const packageName = packageNameFor(opts.profileId);
   if (!packageName) return null;
   const version = releaseVersion(release);
   if (!version || !Array.isArray(release && release.assets)) return null;
-  const isDmg = opts.dmg === true;
-  const suffix = isDmg ? '' : (opts.portable ? 'Portable' : 'Setup');
-  const ext = isDmg ? 'dmg' : (opts.portable ? 'zip' : 'exe');
+  const kind = resolveAssetKind(opts);
   const prefixes = [packageName].concat(LEGACY_ASSET_PREFIXES[packageName] || []);
+  const usable = release.assets.filter((asset) =>
+    asset && typeof asset.name === 'string' &&
+    typeof asset.browser_download_url === 'string'
+  );
+  if (kind.kind === 'dmg') {
+    // 逐级降级匹配：架构精确 > universal > 无后缀，任一级别内按 Release 顺序取第一个。
+    // 显式传 arch（哪怕是空串表示「未知」）时不回退到 process.arch，避免在跨平台
+    // 校验场景里用宿主架构去猜目标架构。
+    const hostArch = Object.hasOwn(opts, 'arch') ? opts.arch : process.arch;
+    for (const pattern of macDmgPatterns(prefixes, version, hostArch)) {
+      const hit = usable.find((asset) => pattern.test(asset.name));
+      if (hit) return hit;
+    }
+    return null;
+  }
   const pattern = new RegExp(
     '^(?:' + prefixes.map(escapeRegExp).join('|') + ')-' +
-    (isDmg ? '' : suffix + '-') + escapeRegExp(version) + '\\.' + ext + '$',
+    kind.suffix + '-' + escapeRegExp(version) + '\\.' + kind.ext + '$',
     'i'
   );
-  return release.assets.find((asset) =>
-    asset && typeof asset.name === 'string' &&
-    typeof asset.browser_download_url === 'string' &&
-    pattern.test(asset.name)
-  ) || null;
+  return usable.find((asset) => pattern.test(asset.name)) || null;
 }
 
 // 解析 SHA256SUMS.txt（`<hash>  <filename>`，兼容 sha256sum 的 `*` 前缀与 CRLF）。
@@ -376,6 +430,9 @@ module.exports = {
   UPDATE_ATTEMPT_RECEIPT_PREFIX,
   compareVersions,
   releaseVersion,
+  resolveAssetKind,
+  normalizeArch,
+  macDmgPatterns,
   selectReleaseAsset,
   parseChecksums,
   verifySha256,

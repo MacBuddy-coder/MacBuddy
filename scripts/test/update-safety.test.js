@@ -21,6 +21,8 @@ const {
   isUpdateAttemptActive,
   parseUpdateAttemptReceipts,
   selectReleaseAsset,
+  resolveAssetKind,
+  normalizeArch,
 } = require('../update-service.js');
 
 const root = path.join(__dirname, '..');
@@ -182,6 +184,67 @@ test('Windows release assets accept both current and legacy product names', () =
     ],
   };
   assert.equal(selectReleaseAsset(dmgRelease, { profileId: 'workbuddy-ai', dmg: true }).name, 'workdaddyai-5.2.0.5.dmg');
+});
+
+test('macOS dmg selection follows the host architecture and never installs a foreign one', () => {
+  const url = (name) => `https://github.com/M87shaonv/workdaddy-M87/releases/download/v5.2.0.9/${name}`;
+  const archRelease = {
+    tag_name: 'v5.2.0.9',
+    assets: [
+      { name: 'workdaddyai-5.2.0.9-x64.dmg', browser_download_url: url('workdaddyai-5.2.0.9-x64.dmg') },
+      { name: 'workdaddyai-5.2.0.9-universal.dmg', browser_download_url: url('workdaddyai-5.2.0.9-universal.dmg') },
+      { name: 'workdaddyai-5.2.0.9-arm64.dmg', browser_download_url: url('workdaddyai-5.2.0.9-arm64.dmg') },
+    ],
+  };
+  // 架构精确优先于 universal，universal 优先于无后缀
+  assert.equal(selectReleaseAsset(archRelease, { profileId: 'workbuddy-ai', dmg: true, arch: 'arm64' }).name, 'workdaddyai-5.2.0.9-arm64.dmg');
+  assert.equal(selectReleaseAsset(archRelease, { profileId: 'workbuddy-ai', dmg: true, arch: 'x64' }).name, 'workdaddyai-5.2.0.9-x64.dmg');
+  assert.equal(selectReleaseAsset(archRelease, { profileId: 'workbuddy-ai', dmg: true, arch: 'aarch64' }).name, 'workdaddyai-5.2.0.9-arm64.dmg');
+
+  // 只有异架构包时必须拒绝，而不是装一个跑不起来的 dmg
+  const foreignOnly = {
+    tag_name: 'v5.2.0.9',
+    assets: [{ name: 'workdaddyai-5.2.0.9-x64.dmg', browser_download_url: url('workdaddyai-5.2.0.9-x64.dmg') }],
+  };
+  assert.equal(selectReleaseAsset(foreignOnly, { profileId: 'workbuddy-ai', dmg: true, arch: 'arm64' }), null);
+
+  // 未知架构（拿不到 process.arch）时退回 universal / 无后缀，不做架构猜测
+  const plainRelease = {
+    tag_name: 'v5.2.0.9',
+    assets: [
+      { name: 'workdaddyai-5.2.0.9-arm64.dmg', browser_download_url: url('workdaddyai-5.2.0.9-arm64.dmg') },
+      { name: 'workdaddyai-5.2.0.9.dmg', browser_download_url: url('workdaddyai-5.2.0.9.dmg') },
+    ],
+  };
+  assert.equal(selectReleaseAsset(plainRelease, { profileId: 'workbuddy-ai', dmg: true, arch: '' }).name, 'workdaddyai-5.2.0.9.dmg');
+});
+
+test('release asset kind is derived from the platform when callers omit it', () => {
+  // 只有显式声明 platform 时才自动判定；不传时保持历史默认（Setup），不破坏 Windows 链路
+  assert.deepEqual(resolveAssetKind({ platform: 'darwin' }), { kind: 'dmg', ext: 'dmg', suffix: '', platform: 'darwin' });
+  assert.deepEqual(resolveAssetKind({ platform: 'win32' }), { kind: 'setup', ext: 'exe', suffix: 'Setup', platform: 'win32' });
+  assert.equal(resolveAssetKind({ platform: 'win32', portable: true }).kind, 'portable');
+  assert.equal(resolveAssetKind({}).kind, 'setup');
+  // 显式参数始终优先，保持既有调用方契约
+  assert.equal(resolveAssetKind({ platform: 'win32', dmg: true }).kind, 'dmg');
+  assert.equal(resolveAssetKind({ platform: 'darwin', dmg: false }).kind, 'setup');
+
+  assert.equal(normalizeArch('arm64'), 'arm64');
+  assert.equal(normalizeArch('aarch64'), 'arm64');
+  assert.equal(normalizeArch('x86_64'), 'x64');
+  assert.equal(normalizeArch('amd64'), 'x64');
+  assert.equal(normalizeArch('mips'), '');
+
+  // 不传 dmg 也能在 mac 平台选到 dmg 资产
+  const release = {
+    tag_name: 'v5.2.0.9',
+    assets: [
+      { name: 'codedaddycn-Setup-5.2.0.9.exe', browser_download_url: 'https://github.com/o/r/releases/download/v5.2.0.9/codedaddycn-Setup-5.2.0.9.exe' },
+      { name: 'codedaddycn-5.2.0.9.dmg', browser_download_url: 'https://github.com/o/r/releases/download/v5.2.0.9/codedaddycn-5.2.0.9.dmg' },
+    ],
+  };
+  assert.equal(selectReleaseAsset(release, { profileId: 'codebuddy-cn', platform: 'darwin' }).name, 'codedaddycn-5.2.0.9.dmg');
+  assert.equal(selectReleaseAsset(release, { profileId: 'codebuddy-cn', platform: 'win32' }).name, 'codedaddycn-Setup-5.2.0.9.exe');
 });
 
 test('Windows update check tries GitHub and Gitee with the same sticky source order', () => {
