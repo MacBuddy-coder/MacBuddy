@@ -8,7 +8,7 @@ WorkBuddy / CodeBuddy 桌面端增强助手，一套运行时构建 **WorkDaddy*
 - 当前版本：`5.2.0.7`（`DAEMON_BUILD_ID = release-5.2.0.7-codedaddy-parity-and-update-recovery`）
 - 产品矩阵（`scripts/profiles.js` 的 `BUILD_PRODUCTS`，四项固定）：`workbuddy-cn` → WorkDaddy、`workbuddy-ai` → WorkDaddy AI、`codebuddy-cn` → CodeDaddy CN、`codebuddy-intl` → CodeDaddy
 - 源码目录：`scripts/`（纯 Node.js / 浏览器 JavaScript，无构建期打包）
-- 平台：Windows 10/11（当前维护重点）；macOS / Linux 脚本保留
+- 平台：macOS（当前维护重点）；Windows 10/11 / Linux 脚本保留
 
 ## 本分支已做修复与更新
 
