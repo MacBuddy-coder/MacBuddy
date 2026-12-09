@@ -1920,11 +1920,41 @@ function migrateAccountIdentities(dataDir) {
   const dir = accountsDir(dataDir);
   let names;
   try { names = fs.readdirSync(dir).filter(name => name.endsWith('.info')); } catch (_) { return; }
-  let meta = null;
+  // 先解析全部记录，建立「正式账号」的身份索引（昵称/UIN/手机号）。
+  // 旧格式备份（uid 就是登录手机号本身、文件里没有独立 accountId）无法直接迁移，
+  // 需要靠这些键认亲：同一账号后来通过无感登录重新落了 <uuid>.info，旧文件
+  // 不归档的话面板会同时出现两行同一账号（一行空昵称、一行正常）。
+  const parsedRecords = [];
+  const identityKeys = new Map(); // 'n:昵称' / 'u:UIN' / 'p:手机号' -> uid
+  const PHONE_UID = /^\d{8,15}$/;
   for (const name of names) {
+    const info = parseAuthFile(path.join(dir, name), { strict: false });
+    if (!info) continue;
+    parsedRecords.push({ name, info });
+    // 身份索引只收录「非手机号 uid」的记录（uuid / wdent_ 哈希都是新格式）；
+    // 个人账号的 accountId 恒等于 uid（accountIdentity 的约定），不能拿它区分新旧。
+    if (!PHONE_UID.test(String(info.uid))) {
+      for (const [prefix, value] of [['n:', info.nickname], ['u:', info.uin], ['p:', info.phone]]) {
+        if (value) identityKeys.set(prefix + value, info.uid);
+      }
+    }
+  }
+  let meta = null;
+  for (const { name, info } of parsedRecords) {
     const file = path.join(dir, name);
-    const info = parseAuthFile(file, { strict: false });
-    if (!info || name !== info.uid + '.info' || info.accountId === info.uid) continue;
+    if (name !== info.uid + '.info') continue;
+    if (info.accountId === info.uid && PHONE_UID.test(String(info.uid))) {
+      // 旧格式：uid 即登录手机号。仅当能按手机号/UIN/昵称对上目录里已有的
+      // 新格式记录时才走归档（改名为 .legacy.* 备份，不删数据，可恢复）。
+      const mapped =
+        (info.phone && identityKeys.get('p:' + info.phone)) ||
+        (info.uin && identityKeys.get('u:' + info.uin)) ||
+        (info.nickname ? identityKeys.get('n:' + info.nickname) : null);
+      if (!mapped || mapped === info.uid) continue;
+      info.accountId = mapped;
+    }
+    // 通用迁移只处理「 accountId 与 uid 不同」的企业身份记录；个人账号二者恒等，无需迁移。
+    if (info.accountId === info.uid) continue;
     const target = path.join(dir, info.accountId + '.info');
     // Keep a pre-existing scoped backup and preserve the old bytes for recovery.
     if (fs.existsSync(target)) fs.renameSync(file, file + '.legacy.' + crypto.randomUUID());
