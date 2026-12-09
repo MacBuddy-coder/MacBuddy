@@ -50,6 +50,31 @@ test('旧手机号格式备份与同昵称 uuid 记录并存时归档旧文件',
   assert.deepEqual(listed, ['3207f9d9-0000-4111-8111-000000000000'], '面板列表只应剩一行');
 });
 
+test('账号文件无 phoneNumber 时从 accessToken 载荷推导手机号完成认亲', (t) => {
+  // 真实场景：旧格式记录把手机号明文存成昵称（与新记录的脱敏昵称对不上），
+  // account 里也没有 phoneNumber，唯一可靠键是从 token 载荷推导的手机号。
+  const dir = path.join(temporaryRoot(t), 'accounts');
+  fs.mkdirSync(dir, { recursive: true });
+  const token = ['hdr', Buffer.from(JSON.stringify({ preferred_username: '15002211140' })).toString('base64url'), 'sig'].join('.');
+  fs.writeFileSync(
+    path.join(dir, '15002211140.info'),
+    JSON.stringify({ account: { uid: '15002211140', nickname: '15002211140' }, auth: { accessToken: token } })
+  );
+  fs.writeFileSync(
+    path.join(dir, '3207f9d9-0000-4111-8111-000000000000.info'),
+    JSON.stringify({ account: { uid: '3207f9d9-0000-4111-8111-000000000000', nickname: '150****1140' }, auth: { accessToken: token } })
+  );
+
+  lib.migrateAccountIdentities(path.dirname(dir));
+
+  const names = fs.readdirSync(dir).sort();
+  assert.ok(names.includes('3207f9d9-0000-4111-8111-000000000000.info'), 'uuid 记录必须原样保留');
+  assert.ok(
+    names.some((n) => n.startsWith('15002211140.info.legacy.')),
+    '旧文件应按 token 手机号认亲后归档'
+  );
+});
+
 test('无法认亲的孤立旧手机号记录原样保留', (t) => {
   const dir = path.join(temporaryRoot(t), 'accounts');
   fs.mkdirSync(dir, { recursive: true });
