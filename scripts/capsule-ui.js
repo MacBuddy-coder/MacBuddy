@@ -112,6 +112,19 @@ function buildCapsuleUiModule() {
       acctConfirmTimer: null,
       acctSwitching: null,
       acctError: '',
+      // 轮换候选（只读，来自 daemon 的本地积分缓存）
+      acctPlan: null,
+      acctPlanError: false,
+      acctPlanLoading: false,
+      // 定时任务同步开关：null 表示尚未读到
+      acctAutoSync: null,
+      acctAutoSyncBusy: false,
+      // 上一次向官方接口查询积分的时间；打开面板时超过间隔才自动查一次
+      acctCreditRefreshedAt: 0,
+      // 工具栏放不下时收起账号名，只留积分
+      acctCompact: false,
+      // 展开状态下量到的账号名宽度，收起后靠它判断何时能重新展开
+      acctNameWidth: 0,
       closeTimer: null,
       dragging: false,
       dragValueIndex: null,
@@ -528,7 +541,7 @@ function buildCapsuleUiModule() {
         }
         .a-refresh:hover { background: var(--wb-bg-active); color: var(--wb-ink-1); }
         .a-refresh:disabled { opacity: 0.55; cursor: default; }
-        .a-list { display: flex; flex-direction: column; gap: 4px; overflow-y: auto; min-height: 0; max-height: 300px; }
+        .a-list { display: flex; flex-direction: column; gap: 4px; overflow-y: auto; min-height: 0; max-height: 372px; }
         .a-row {
           display: flex; align-items: center; gap: 9px; padding: 7px 8px;
           border-radius: 10px; border: 1px solid transparent;
@@ -544,7 +557,8 @@ function buildCapsuleUiModule() {
         .a-row.is-current .a-avatar { border-color: color-mix(in srgb, var(--wb-accent, #f43f74) 55%, var(--wb-border)); }
         .a-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
         .a-name { font-size: 12.5px; font-weight: 600; color: var(--wb-ink-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .a-meta { font-size: 11px; color: var(--wb-ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+        /* 小字允许换行：登录失效、积分即将过期这些提醒不能被省略号截掉 */
+        .a-meta { font-size: 11px; color: var(--wb-ink-3); line-height: 1.4; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
         .a-meta b { font-weight: 650; color: var(--wb-ink-2); }
         .a-warn { color: #e5a00d; }
         .a-bad { color: #f45b69; }
@@ -569,6 +583,55 @@ function buildCapsuleUiModule() {
           justify-content: space-between; gap: 6px; flex: none;
         }
         .a-foot .a-bad { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        /* 其他账号的提醒（登录失效 / 积分即将过期），当前账号的提醒在它自己那一行和胶囊上 */
+        .a-banner {
+          display: flex; align-items: flex-start; gap: 6px; margin-bottom: 6px; padding: 6px 8px;
+          border-radius: 9px; font-size: 11.5px; line-height: 1.45; color: var(--wb-ink-1);
+          background: color-mix(in srgb, #e5a00d 12%, transparent);
+          border: 1px solid color-mix(in srgb, #e5a00d 35%, transparent);
+        }
+        .a-banner.is-bad {
+          background: color-mix(in srgb, #f45b69 12%, transparent);
+          border-color: color-mix(in srgb, #f45b69 38%, transparent);
+        }
+        .a-banner svg { width: 13px; height: 13px; flex: none; margin-top: 1px; color: #e5a00d; }
+        .a-banner.is-bad svg { color: #f45b69; }
+        .a-banner b { font-weight: 650; }
+        /* 轮换候选：只展示候选账号，不自动切换 */
+        .a-plan {
+          display: flex; align-items: center; gap: 8px; margin-bottom: 6px; padding: 6px 8px;
+          border-radius: 10px; border: 1px dashed var(--wb-border);
+          font-size: 11.5px; color: var(--wb-ink-2);
+        }
+        .a-plan svg { width: 13px; height: 13px; flex: none; opacity: 0.75; }
+        .a-plan-main { flex: 1 1 auto; min-width: 0; line-height: 1.45; overflow-wrap: anywhere; }
+        .a-plan-main b { color: var(--wb-ink-1); font-weight: 600; }
+        .a-plan .a-switch { padding: 2px 9px; }
+        /* 定时任务同步开关 */
+        .a-setting {
+          display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: none;
+          margin-top: 4px; padding: 6px 8px; border-radius: 10px;
+        }
+        .a-setting:hover { background: var(--wb-bg-hover); }
+        .a-setting-label { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+        .a-setting-label b { font-size: 12px; font-weight: 600; color: var(--wb-ink-1); white-space: nowrap; }
+        .a-setting-label small { font-size: 11px; color: var(--wb-ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .a-toggle {
+          appearance: none; position: relative; flex: none; width: 30px; height: 17px; border-radius: 999px;
+          background: var(--wb-track); border: 1px solid var(--wb-border); cursor: pointer;
+          transition: background 150ms ease;
+        }
+        .a-toggle::after {
+          content: ""; position: absolute; top: 1px; left: 1px; width: 13px; height: 13px;
+          border-radius: 50%; background: #fff; transition: transform 150ms ease;
+        }
+        .a-toggle[aria-checked="true"] { background: #3b82f6; border-color: transparent; }
+        .a-toggle[aria-checked="true"]::after { transform: translateX(13px); }
+        .a-toggle:disabled { opacity: 0.5; cursor: default; }
+        .a-toggle:focus-visible, #a-auto-sync:focus-visible {
+          outline: 1.5px solid color-mix(in srgb, var(--wb-accent, #38bdf8) 72%, #ffffff);
+          outline-offset: 1px;
+        }
         .a-refresh:focus-visible, .a-switch:focus-visible, .acct-pill:focus-visible {
           outline: 1.5px solid color-mix(in srgb, var(--wb-accent, #38bdf8) 72%, #ffffff);
           outline-offset: 1px;
@@ -908,9 +971,17 @@ function buildCapsuleUiModule() {
           .acct-pill .acct-name { max-width: 104px; overflow: hidden; text-overflow: ellipsis; }
           .acct-pill .acct-credit { color: var(--wb-ink-3); font-weight: 650; font-size: 11.5px; }
           .acct-pill.open { background: var(--wb-bg-active); border-color: var(--wb-border); color: var(--wb-ink-1); }
+          /* 提醒圆点：当前账号登录快过期，或有积分在 24 小时内过期时显示 */
+          .acct-pill .acct-flag { display: none; width: 6px; height: 6px; border-radius: 50%; flex: none; background: #e5a00d; margin-left: -2px; }
+          .acct-pill .acct-flag.on { display: inline-block; }
+          .acct-pill .acct-flag.bad { background: #f45b69; }
+          /* 工具栏放不下时收起账号名，只留图标和积分 */
+          .acct-pill.is-compact .acct-name { display: none; }
+          .acct-pill.is-compact .acct-flag { margin-left: 0; }
         </style>
         <button type="button" class="pill acct-pill" id="acct-pill" title="账号与积分 · 点击管理账号">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.42 3.58-8 8-8s8 3.58 8 8"/></svg>
+          <span class="acct-flag" id="acct-flag" aria-hidden="true"></span>
           <span class="acct-name" id="acct-name">账号</span>
           <span class="acct-credit" id="acct-credit" style="display:none"></span>
         </button>
@@ -957,6 +1028,11 @@ function buildCapsuleUiModule() {
     const ACCT_LOAD_TTL_MS = 5000;
     /** 「确认切换」按钮 5 秒内没有第二次点击就自动退回「切换」。 */
     const ACCT_CONFIRM_TTL_MS = 5000;
+    /** 打开面板时自动查一次积分，两次自动查询至少间隔这么久，避免频繁开关面板时反复请求官方接口。 */
+    const ACCT_AUTO_REFRESH_MS = 5 * 60 * 1000;
+    const ACCT_DAY_MS = 24 * 60 * 60 * 1000;
+    /** 登录有效期不足这么多天开始提醒（与原生账号页的 7 天口径一致）。 */
+    const ACCT_LOGIN_WARN_DAYS = 7;
 
     function fmtCredits(n) {
       if (typeof n !== 'number' || !Number.isFinite(n)) return null;
@@ -970,6 +1046,17 @@ function buildCapsuleUiModule() {
     function acctInitial(a) {
       const s = String(acctDisplay(a)).trim();
       return s ? Array.from(s)[0].toUpperCase() : '?';
+    }
+
+    /**
+     * 面板里的手机号一律脱敏（前 3 位 + **** + 后 4 位），与昵称的脱敏形式一致。
+     * 昵称本身已经是这串脱敏号码时不再重复显示。
+     */
+    function acctMaskedPhone(a) {
+      const raw = String((a && a.phone) || '').trim();
+      if (!raw) return '';
+      const masked = /^\\d{8,}$/.test(raw) ? raw.slice(0, 3) + '****' + raw.slice(-4) : raw;
+      return masked === String(acctDisplay(a)) ? '' : masked;
     }
 
     function acctCreditText(a) {
@@ -990,6 +1077,70 @@ function buildCapsuleUiModule() {
         if (left > 0 && left <= 86400000) sum += Number(s.remaining) || 0;
       }
       return sum;
+    }
+
+    /**
+     * 登录状态。判定与原生面板一致：认证备份无效、签到返回 401、token 已过期都算「需重新登录」；
+     * token 距到期不足 7 天给出提醒（不足 1 天按小时计）。
+     */
+    function acctLoginState(a) {
+      if (!a) return { level: '', label: '' };
+      const checkin = a.checkin || {};
+      const code = String(checkin.code == null ? '' : checkin.code);
+      const message = String(checkin.message || '');
+      let invalid = a.authValid === false || code === '401' || /401|Unauthorized|未授权|登录身份过期/.test(message);
+      let expiry = null;
+      if (a.tokenExpiresAt !== undefined && a.tokenExpiresAt !== null && a.tokenExpiresAt !== '') {
+        const n = Number(a.tokenExpiresAt);
+        expiry = Number.isFinite(n) ? n : Date.parse(String(a.tokenExpiresAt));
+        if (!Number.isFinite(expiry)) expiry = null;
+      }
+      const now = Date.now();
+      if (expiry !== null && expiry <= now) invalid = true;
+      if (invalid) return { level: 'bad', label: '需重新登录' };
+      if (expiry !== null) {
+        const left = expiry - now;
+        if (left < ACCT_DAY_MS) return { level: 'warn', label: \`登录 \${Math.max(1, Math.ceil(left / 3600000))} 小时后过期\` };
+        if (left < ACCT_LOGIN_WARN_DAYS * ACCT_DAY_MS) return { level: 'warn', label: \`登录 \${Math.ceil(left / ACCT_DAY_MS)} 天后过期\` };
+      }
+      return { level: '', label: '' };
+    }
+
+    /**
+     * 提醒汇总。当前账号的登录 / 积分过期提醒显示在胶囊圆点和它自己那一行；
+     * 其他账号的提醒在面板顶部汇总成一句，避免每行都堆满红黄文字。
+     */
+    function acctAlerts() {
+      const list = (state.acctData && state.acctData.accounts) || [];
+      const cur = acctCurrent();
+      const own = [];
+      let level = '';
+      const login = acctLoginState(cur);
+      if (login.level) {
+        level = login.level;
+        own.push(login.label);
+      }
+      const curExpiring = cur ? acctExpiring24h(cur) : 0;
+      if (curExpiring > 0) {
+        if (!level) level = 'warn';
+        own.push(\`24 小时内过期 \${fmtCredits(curExpiring) || '0'} 积分\`);
+      }
+      let loginBad = 0;
+      let expiringAccounts = 0;
+      let expiringSum = 0;
+      for (const a of list) {
+        if (cur && a.uid === cur.uid) continue;
+        if (acctLoginState(a).level === 'bad') loginBad++;
+        const e = acctExpiring24h(a);
+        if (e > 0) {
+          expiringAccounts++;
+          expiringSum += e;
+        }
+      }
+      const others = [];
+      if (loginBad > 0) others.push(\`\${loginBad} 个账号需重新登录\`);
+      if (expiringAccounts > 0) others.push(\`\${expiringAccounts} 个账号有 \${fmtCredits(expiringSum) || '0'} 积分将在 24 小时内过期\`);
+      return { level, own, others };
     }
 
     function acctCurrent() {
@@ -1026,9 +1177,69 @@ function buildCapsuleUiModule() {
       creditEl.textContent = cur ? acctCreditText(cur) : '';
       creditEl.style.display = cur ? '' : 'none';
       pill.classList.toggle('open', state.acctOpen);
-      pill.title = cur
-        ? \`当前账号 \${acctDisplay(cur)} · 积分 \${acctCreditText(cur)} · 点击管理账号\`
-        : '账号与积分 · 点击管理账号';
+      const alerts = acctAlerts();
+      const flag = ctxShadow.getElementById('acct-flag');
+      flag.className = 'acct-flag' + (alerts.level ? (alerts.level === 'bad' ? ' on bad' : ' on') : '');
+      const tips = [cur ? \`当前账号 \${acctDisplay(cur)} · 积分 \${acctCreditText(cur)}\` : '账号与积分'];
+      tips.push(...alerts.own, ...alerts.others);
+      if (state.acctCompact && cur) tips.push('空间不足，已收起账号名');
+      pill.title = tips.join(' · ') + ' · 点击管理账号';
+      updateAcctCompact();
+      pill.classList.toggle('is-compact', state.acctCompact);
+    }
+
+    /**
+     * 工具栏右侧放不下时收起账号名。
+     * 以输入框的实际宽度为准（而不是窗口宽度）：输入框宽度会随侧栏、右侧面板变化。
+     * 展开 → 收起：右侧一排超出输入框右内边距就收起；
+     * 收起 → 展开：要有多余一整个账号名的空间才展开，避免在临界宽度来回跳。
+     */
+    function updateAcctCompact() {
+      const toolbarRight = ctxHost?.parentElement;
+      if (!toolbarRight || !ctxShadow) return;
+      const pill = ctxShadow.getElementById('acct-pill');
+      const name = ctxShadow.getElementById('acct-name');
+      if (!pill || !name) return;
+      const box = toolbarRight.closest('.cr-input-box') || toolbarRight.parentElement;
+      const limit = box.getBoundingClientRect().right - 12;
+      // 工具栏右侧这一组按内容收缩、再靠右对齐：它的左右两边都贴着内容，
+      // 既量不出「伸出去多少」，也量不出「还剩多少」。可用宽度要从外层工具栏量起。
+      // 左侧那一组是 flex:1 的占位容器：右侧收起后它会跟着变宽，紧贴右侧内容，
+      // 直接取它的右边缘会永远得到「刚好放满」。占位容器只看它内部真正可见的按钮。
+      const bar = toolbarRight.parentElement;
+      let leftBound = bar.getBoundingClientRect().left + (parseFloat(getComputedStyle(bar).paddingLeft) || 0);
+      for (const el of bar.children) {
+        if (el === toolbarRight) break;
+        if (el.getBoundingClientRect().width <= 0) continue;
+        if (parseFloat(getComputedStyle(el).flexGrow) > 0) {
+          for (const inner of el.children) {
+            if (inner.getBoundingClientRect().width > 0) leftBound = Math.max(leftBound, inner.getBoundingClientRect().right);
+          }
+        } else {
+          leftBound = Math.max(leftBound, el.getBoundingClientRect().right);
+        }
+      }
+      let left = Infinity;
+      let right = 0;
+      for (const el of toolbarRight.children) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0) continue;
+        left = Math.min(left, rect.left);
+        right = Math.max(right, rect.right);
+      }
+      if (right === 0) return;
+      const content = right - left;
+      const available = limit - leftBound;
+      const overflow = content - available;
+      if (state.acctCompact) {
+        // 账号名此刻是 display:none，量的是收起前的宽度（11 位脱敏手机号约 77px，上限 104px）
+        const need = (state.acctNameWidth || 0) + 5 + 8;
+        if (overflow + need <= 0 || need <= 13) state.acctCompact = false;
+      } else {
+        const w = name.getBoundingClientRect().width;
+        if (w > 0) state.acctNameWidth = w;
+        if (overflow > 0) state.acctCompact = true;
+      }
     }
 
     function renderAcctPopover() {
@@ -1042,17 +1253,17 @@ function buildCapsuleUiModule() {
       } else {
         bodyHtml = '<div class="a-list">' + list.map((a) => {
           const isCur = a.uid === data.currentUid;
-          const expired = a.authValid === false;
           const credits = fmtCredits(a.credits);
           const bits = [];
-          const phone = a.phone && a.phone !== acctDisplay(a) ? escapeHtml(a.phone) : '';
+          const phone = acctMaskedPhone(a);
           if (phone) bits.push(phone);
           bits.push(a.creditUnlimited
             ? '积分 <b>无限</b>'
             : (credits === null ? '积分未查询' : \`积分 <b>\${escapeHtml(credits)}</b>\`));
           const exp24 = acctExpiring24h(a);
           if (exp24 > 0) bits.push(\`<span class="a-warn">24 小时内过期 \${escapeHtml(fmtCredits(exp24) || '0')}</span>\`);
-          if (expired) bits.push('<span class="a-bad">需重新登录</span>');
+          const login = acctLoginState(a);
+          if (login.level) bits.push(\`<span class="\${login.level === 'bad' ? 'a-bad' : 'a-warn'}">\${escapeHtml(login.label)}</span>\`);
           const cs = state.acctCreditState[a.uid];
           if (cs === 'loading') bits.push('刷新中…');
           else if (cs === 'failed') bits.push('<span class="a-bad">刷新失败</span>');
@@ -1088,6 +1299,56 @@ function buildCapsuleUiModule() {
       } else {
         footText = '切换账号需要确认两次，完成后页面会自动刷新';
       }
+
+      // 其他账号的提醒
+      const alerts = data && list.length ? acctAlerts() : null;
+      const bannerHtml = alerts && alerts.others.length
+        ? \`<div class="a-banner\${alerts.others.some(t => t.includes('重新登录')) ? ' is-bad' : ''}">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+            <span>其他账号：\${escapeHtml(alerts.others.join('；'))}</span>
+          </div>\`
+        : '';
+
+      // 轮换候选：daemon 只根据本地积分缓存计算，不切换账号
+      let planHtml = '';
+      if (data && list.length) {
+        const plan = state.acctPlan;
+        const cand = plan && plan.candidate ? list.find(a => a.uid === plan.candidate.uid) || plan.candidate : null;
+        let text;
+        let action = '';
+        if (state.acctPlanError) {
+          text = '轮换候选暂时无法计算';
+        } else if (!plan) {
+          text = '正在计算轮换候选…';
+        } else if (cand) {
+          const candCredits = plan.candidate.unlimited ? '无限' : fmtCredits(plan.candidate.credits);
+          text = \`积分不足时可轮换到 <b>\${escapeHtml(acctDisplay(cand))}</b> · <b>\${escapeHtml(candCredits === null ? '积分未知' : candCredits)}</b>\`;
+          if (!state.acctSwitching) {
+            action = state.acctConfirmUid === cand.uid
+              ? \`<button type="button" class="a-switch confirm" data-acct-switch="\${escapeHtml(cand.uid)}">确认切换</button>\`
+              : \`<button type="button" class="a-switch" data-acct-switch="\${escapeHtml(cand.uid)}">切换</button>\`;
+          }
+        } else if (plan.reason === 'no-eligible-account') {
+          text = '暂无可轮换的账号：其余账号的积分都不足 100，或登录已失效';
+        } else {
+          text = '暂无可轮换的账号';
+        }
+        planHtml = \`
+          <div class="a-plan" title="当前账号积分不足 100 时，优先切换到积分最多的其他账号。这里只给出候选，不会自动切换">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 15.5-6.3L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15.5 6.3L3 16"/><path d="M3 21v-5h5"/></svg>
+            <span class="a-plan-main">\${text}</span>
+            <span class="a-action">\${action}</span>
+          </div>\`;
+      }
+
+      const syncKnown = state.acctAutoSync !== null;
+      const syncOn = state.acctAutoSync === true;
+      const settingHtml = \`
+        <div class="a-setting" title="开启后，切换账号时所有已保存账号的定时任务保持一致，包括重命名和删除">
+          <span class="a-setting-label"><b>同步定时任务</b><small>\${syncKnown ? (syncOn ? '已开启：各账号的定时任务保持一致' : '已关闭：定时任务只在当前账号生效') : '正在读取设置…'}</small></span>
+          <button type="button" class="a-toggle" id="a-auto-sync" role="switch" aria-checked="\${syncOn ? 'true' : 'false'}" aria-label="同步定时任务" \${!syncKnown || state.acctAutoSyncBusy ? 'disabled' : ''}></button>
+        </div>\`;
+
       acctBody.innerHTML = \`
         <div class="a-head">
           <div class="a-head-left">
@@ -1098,9 +1359,58 @@ function buildCapsuleUiModule() {
             \${state.acctRefreshing ? '刷新中…' : '刷新积分'}
           </button>
         </div>
+        \${bannerHtml}
+        \${planHtml}
         \${bodyHtml}
+        \${settingHtml}
         <div class="a-foot"><span class="\${state.acctError ? 'a-bad' : ''}">\${escapeHtml(state.acctError || footText)}</span></div>
       \`;
+    }
+
+    function loadRotationPlan() {
+      state.acctPlan = null;
+      state.acctPlanError = false;
+      if (typeof api !== 'function') return;
+      api('/api/accounts/rotation-plan')
+        .then((plan) => { state.acctPlan = plan && plan.ok === false ? null : plan; })
+        .catch(() => { state.acctPlanError = true; })
+        .then(() => { if (state.acctOpen) renderAcctPopover(); });
+    }
+
+    function loadAcctAutoSync() {
+      if (typeof api !== 'function') return;
+      api('/api/automations/auto-sync')
+        .then((res) => { state.acctAutoSync = !!(res && res.enabled); })
+        .catch(() => {})
+        .then(() => { if (state.acctOpen) renderAcctPopover(); });
+    }
+
+    function toggleAcctAutoSync() {
+      if (state.acctAutoSyncBusy || state.acctAutoSync === null) return;
+      const next = !state.acctAutoSync;
+      state.acctAutoSyncBusy = true;
+      renderAcctPopover();
+      api('/api/automations/auto-sync', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: next }),
+      })
+        .then((res) => {
+          state.acctAutoSync = !!(res && res.enabled);
+          state.acctError = '';
+        })
+        .catch((err) => {
+          state.acctError = '同步定时任务设置失败：' + ((err && err.message) || String(err));
+        })
+        .finally(() => {
+          state.acctAutoSyncBusy = false;
+          if (state.acctOpen) renderAcctPopover();
+        });
+    }
+
+    /** 打开面板时自动向官方接口查一次积分，但距上次查询不足 ACCT_AUTO_REFRESH_MS 时跳过。 */
+    function maybeAutoRefreshAcctCredits() {
+      if (Date.now() - state.acctCreditRefreshedAt < ACCT_AUTO_REFRESH_MS) return;
+      refreshAcctCredits();
     }
 
     function openAcctPopover() {
@@ -1114,11 +1424,14 @@ function buildCapsuleUiModule() {
       renderAcctPopover();
       renderAcctCapsule();
       positionPopover(acctPop, ctxShadow?.getElementById('acct-pill'), true);
+      loadAcctAutoSync();
+      loadRotationPlan();
       loadAccounts(true)
         .then(() => {
           if (!state.acctOpen) return;
           renderAcctPopover();
           renderAcctCapsule();
+          maybeAutoRefreshAcctCredits();
         })
         .catch((err) => {
           if (!state.acctOpen) return;
@@ -1140,6 +1453,7 @@ function buildCapsuleUiModule() {
       const list = (state.acctData && state.acctData.accounts) || [];
       if (state.acctRefreshing || !list.length || typeof api !== 'function') return;
       state.acctRefreshing = true;
+      state.acctCreditRefreshedAt = Date.now();
       state.acctCreditState = {};
       for (const a of list) state.acctCreditState[a.uid] = 'loading';
       renderAcctPopover();
@@ -1169,7 +1483,11 @@ function buildCapsuleUiModule() {
         state.acctRefreshing = false;
         state.acctCreditState = {};
         renderAcctCapsule();
-        if (state.acctOpen) renderAcctPopover();
+        if (state.acctOpen) {
+          renderAcctPopover();
+          // 积分变了，轮换候选可能随之变化
+          loadRotationPlan();
+        }
       });
     }
 
@@ -1197,6 +1515,12 @@ function buildCapsuleUiModule() {
       if (refreshBtn) {
         e.stopPropagation();
         refreshAcctCredits();
+        return;
+      }
+      const syncToggle = e.target.closest?.('#a-auto-sync');
+      if (syncToggle) {
+        e.stopPropagation();
+        toggleAcctAutoSync();
         return;
       }
       const btn = e.target.closest?.('[data-acct-switch]');
@@ -2041,6 +2365,9 @@ function buildCapsuleUiModule() {
 
     document.addEventListener('click', onDocClick, true);
     document.addEventListener('keydown', onKeyDown, true);
+    // 窗口尺寸变化后重新判断工具栏放不放得下账号名
+    const onWinResize = () => { renderAcctCapsule(); };
+    window.addEventListener('resize', onWinResize);
 
     // 弹层开合 → 通知 workdaddy 让右下角 FAB 让位。
     // capsule 弹层 portal 的 z-index(2147483640) 低于 workdaddy FAB(2147483647)，
@@ -2105,6 +2432,7 @@ function buildCapsuleUiModule() {
       popStateObserver.disconnect();
       document.removeEventListener('click', onDocClick, true);
       document.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('resize', onWinResize);
       clearTimeout(state.acctConfirmTimer);
       notifyFabCover(false);
       portalHost?.remove();

@@ -279,7 +279,7 @@ test('账号面板只走 daemon 现有接口，切换需要两步确认', () => 
     assert.ok(!script.includes(banned), `账号面板不应调用 ${banned}`);
   }
   // 每次调用前都确认宿主提供了 api()，不能假定 splice 位置一定有这个函数
-  assert.equal((script.match(/typeof api !== 'function'/g) || []).length, 3);
+  assert.equal((script.match(/typeof api !== 'function'/g) || []).length, 5);
 
   // 两步确认：第一次点击只变按钮，第二次才真正切换；超时自动退回
   assert.ok(script.includes('data-acct-switch='));
@@ -300,4 +300,144 @@ test('账号面板只走 daemon 现有接口，切换需要两步确认', () => 
 
   // 切换失败必须还原状态并显示原因，否则切换按钮会永久消失
   assert.match(script, /state\.acctSwitching = null;\s*state\.acctError = '切换失败：'/);
+});
+
+// 从注入脚本里按函数名截出单个函数（花括号配对），用来直接执行纯逻辑函数。
+function grabFn(name) {
+  const start = script.indexOf(`function ${name}(`);
+  assert.ok(start >= 0, `脚本里找不到函数 ${name}`);
+  const open = script.indexOf('{', start);
+  let depth = 0;
+  for (let i = open; i < script.length; i++) {
+    if (script[i] === '{') depth++;
+    else if (script[i] === '}' && --depth === 0) return script.slice(start, i + 1);
+  }
+  throw new Error(`函数 ${name} 的花括号不配对`);
+}
+
+function loadAcctHelpers(state) {
+  const constants = [
+    script.match(/const ACCT_DAY_MS = [^;]+;/)[0],
+    script.match(/const ACCT_LOGIN_WARN_DAYS = [^;]+;/)[0],
+  ].join('\n');
+  const fns = ['fmtCredits', 'acctExpiring24h', 'acctLoginState', 'acctCurrent', 'acctAlerts'].map(grabFn).join('\n');
+  return new Function('state', 'Date', `${constants}\n${fns}\nreturn { acctLoginState, acctAlerts };`)(state, Date);
+}
+
+const HOUR = 3600000;
+
+test('登录状态：失效、已过期、7 天内到期分别给出对应提醒', () => {
+  const state = { acctData: { accounts: [], currentUid: '' } };
+  const { acctLoginState } = loadAcctHelpers(state);
+  const now = Date.now();
+
+  assert.deepEqual(acctLoginState(null), { level: '', label: '' });
+  assert.deepEqual(acctLoginState({ authValid: false, tokenExpiresAt: now + 20 * 24 * HOUR }), { level: 'bad', label: '需重新登录' });
+  assert.equal(acctLoginState({ checkin: { code: 401 } }).level, 'bad');
+  assert.equal(acctLoginState({ checkin: { code: 500, message: '登录身份过期' } }).level, 'bad');
+  assert.equal(acctLoginState({ authValid: true, tokenExpiresAt: now - 1 }).label, '需重新登录');
+  assert.equal(acctLoginState({ authValid: true, tokenExpiresAt: String(new Date(now - HOUR).toISOString()) }).level, 'bad');
+
+  const days = acctLoginState({ authValid: true, tokenExpiresAt: now + 3 * 24 * HOUR });
+  assert.equal(days.level, 'warn');
+  assert.equal(days.label, '登录 3 天后过期');
+
+  const hours = acctLoginState({ authValid: true, tokenExpiresAt: now + 10 * HOUR });
+  assert.equal(hours.level, 'warn');
+  assert.equal(hours.label, '登录 10 小时后过期');
+
+  // tokenExpiresAt 为空或无法解析时不误报
+  assert.equal(acctLoginState({ authValid: true, tokenExpiresAt: null }).level, '');
+  assert.equal(acctLoginState({ authValid: true, tokenExpiresAt: 'not-a-date' }).level, '');
+  assert.equal(acctLoginState({ authValid: true, tokenExpiresAt: now + 8 * 24 * HOUR }).level, '');
+});
+
+test('积分过期提醒：只统计 24 小时内到期的积分段', () => {
+  const state = { acctData: { accounts: [], currentUid: '' } };
+  const { acctAlerts } = loadAcctHelpers(state);
+  const now = Date.now();
+  const seg = (remaining, left) => ({ remaining, expiresAt: now + left });
+
+  state.acctData = {
+    currentUid: 'a',
+    accounts: [
+      { uid: 'a', tokenExpiresAt: now + 20 * 24 * HOUR, creditSegments: [seg(12.5, 3 * HOUR), seg(100, 5 * 24 * HOUR), seg(7, -HOUR), { remaining: 4 }] },
+      { uid: 'b', tokenExpiresAt: now + 20 * 24 * HOUR, creditSegments: [seg(30, 23 * HOUR)] },
+      { uid: 'c', authValid: false },
+      { uid: 'd', tokenExpiresAt: now + 20 * 24 * HOUR, creditSegments: [seg(999, 3 * 24 * HOUR)] },
+    ],
+  };
+  assert.deepEqual(JSON.parse(JSON.stringify(acctAlerts())), {
+    level: 'warn',
+    own: ['24 小时内过期 12.5 积分'],
+    others: ['1 个账号需重新登录', '1 个账号有 30 积分将在 24 小时内过期'],
+  });
+
+  // 当前账号登录失效时提醒级别为 bad；没有其他提醒时不出现「其他账号」汇总
+  state.acctData.accounts[0].authValid = false;
+  state.acctData.accounts[1].creditSegments = [];
+  state.acctData.accounts[2].authValid = true;
+  state.acctData.accounts[2].tokenExpiresAt = now + 20 * 24 * HOUR;
+  assert.deepEqual(JSON.parse(JSON.stringify(acctAlerts())), { level: 'bad', own: ['需重新登录', '24 小时内过期 12.5 积分'], others: [] });
+});
+
+test('账号面板：提醒、轮换候选、自动刷新积分与窄屏收起账号名', () => {
+  // 胶囊上的提醒圆点，以及其他账号的提醒汇总
+  assert.ok(script.includes('id="acct-flag"'), '缺少胶囊提醒圆点');
+  assert.match(script, /flag\.className = 'acct-flag' \+ \(alerts\.level \?/);
+  assert.ok(script.includes('class="a-banner'), '缺少其他账号提醒汇总');
+
+  // 轮换候选只读展示，切换仍走两步确认
+  assert.match(script, /api\('\/api\/accounts\/rotation-plan'\)/);
+  assert.match(script, /function loadRotationPlan\(\)/);
+  assert.ok(script.includes('正在计算轮换候选…'));
+  assert.ok(script.includes('暂无可轮换的账号'));
+  assert.match(script, /class="a-switch confirm" data-acct-switch="\$\{escapeHtml\(cand\.uid\)\}"/);
+
+  // 定时任务同步开关：读写同一个接口
+  assert.match(script, /api\('\/api\/automations\/auto-sync'\)/);
+  assert.match(
+    script,
+    /api\('\/api\/automations\/auto-sync', \{\s*method: 'POST', headers: \{ 'Content-Type': 'application\/json' \},\s*body: JSON\.stringify\(\{ enabled: next \}\),/,
+  );
+  assert.ok(script.includes('id="a-auto-sync"'));
+  assert.match(script, /const syncToggle = e\.target\.closest\?\.\('#a-auto-sync'\);/);
+  // 设置失败要还原并显示原因
+  assert.match(script, /state\.acctError = '同步定时任务设置失败：'/);
+
+  // 打开面板时自动查一次积分，但两次自动查询有最小间隔
+  assert.match(script, /const ACCT_AUTO_REFRESH_MS = \d+ \* 60 \* 1000;/);
+  assert.match(script, /renderAcctCapsule\(\);\s*maybeAutoRefreshAcctCredits\(\);/);
+  assert.match(script, /if \(Date\.now\(\) - state\.acctCreditRefreshedAt < ACCT_AUTO_REFRESH_MS\) return;/);
+
+  // 窄屏：按输入框实际宽度判断，而不是窗口宽度
+  assert.match(script, /toolbarRight\.closest\('\.cr-input-box'\)/);
+  assert.match(script, /\.acct-pill\.is-compact \.acct-name \{ display: none; \}/);
+  assert.match(script, /pill\.classList\.toggle\('is-compact', state\.acctCompact\);/);
+  assert.match(script, /window\.addEventListener\('resize', onWinResize\);/);
+  assert.match(script, /window\.removeEventListener\('resize', onWinResize\);/);
+
+  // 仍然不得出现删除、导入导出
+  for (const banned of ['/api/delete', '/api/accounts/export', '/api/accounts/import']) {
+    assert.ok(!script.includes(banned), `账号面板不应调用 ${banned}`);
+  }
+});
+
+test('账号面板里的手机号一律脱敏，提醒文字允许换行不被截断', () => {
+  const constants = '';
+  const fns = ['acctDisplay', 'acctMaskedPhone'].map(grabFn).join('\n');
+  const { acctMaskedPhone } = new Function(`${constants}\n${fns}\nreturn { acctMaskedPhone };`)();
+
+  assert.equal(acctMaskedPhone({ phone: '17898091818', nickname: '甲' }), '178****1818');
+  assert.equal(acctMaskedPhone({ phone: '17898091818', nickname: '178****1818' }), '', '昵称已是脱敏号码时不重复显示');
+  assert.equal(acctMaskedPhone({ phone: '8617898091818' }), '861****1818');
+  assert.equal(acctMaskedPhone({ phone: '62', nickname: '乙' }), '62');
+  assert.equal(acctMaskedPhone({ phone: '62' }), '', '没有昵称时显示名就是手机号本身，不重复显示');
+  assert.equal(acctMaskedPhone({}), '');
+  // 注入脚本里不得再用原始手机号拼面板文字
+  assert.ok(!/escapeHtml\(a\.phone\)/.test(script));
+
+  assert.match(capsuleSource, /\.a-meta \{[^}]*overflow-wrap:\s*anywhere/);
+  assert.ok(!/\.a-meta \{[^}]*white-space:\s*nowrap/.test(capsuleSource), '账号行小字不应禁止换行');
+  assert.match(capsuleSource, /\.a-plan-main \{[^}]*overflow-wrap:\s*anywhere/);
 });
