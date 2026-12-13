@@ -44,9 +44,9 @@ private func animate(_ changes: () -> Void, duration: TimeInterval = 0.18) {
     CATransaction.commit()
 }
 
-// ---------- 状态圆点：灰=停止，绿光=运行，橙脉冲=处理中 ----------
+// ---------- 状态圆点：灰=停止，绿光=运行，橙=未挂载，橙脉冲=处理中 ----------
 class StatusDot: NSView {
-    enum State { case off, on, busy }
+    enum State { case off, on, warn, busy }
     var state: State = .off { didSet { apply() } }
 
     override func viewDidMoveToWindow() {
@@ -76,6 +76,10 @@ class StatusDot: NSView {
             l.shadowColor = NSColor.systemGreen.cgColor
             l.shadowOpacity = 0.65
             l.shadowRadius = 3.5
+        case .warn:
+            stopPulse()
+            l.backgroundColor = NSColor.systemOrange.cgColor
+            l.shadowOpacity = 0
         case .busy:
             l.backgroundColor = NSColor.systemOrange.cgColor
             l.shadowColor = NSColor.systemOrange.cgColor
@@ -163,7 +167,7 @@ class PillButton: NSButton {
 
 // ---------- 产品行 ----------
 class ProductRow: NSView {
-    enum State { case idle, running, waking, stopping }
+    enum State { case idle, running, partial, waking, stopping }
     let product: Product
     let dot = StatusDot(frame: NSRect(x: 0, y: 0, width: 9, height: 9))
     let nameBtn: NSButton
@@ -185,7 +189,7 @@ class ProductRow: NSView {
         subLabel = NSTextField(labelWithString: installed ? "未运行" : "未安装")
         wakeBtn = PillButton(title: "启动", style: .primary)
         stopBtn = PillButton(title: "停止", style: .secondary)
-        super.init(frame: NSRect(x: 0, y: 0, width: 236, height: 42))
+        super.init(frame: NSRect(x: 0, y: 0, width: 276, height: 44))
         wantsLayer = true
 
         for v: NSView in [dot, nameLabel, subLabel, wakeBtn, stopBtn] { addSubview(v); v.translatesAutoresizingMaskIntoConstraints = false }
@@ -196,7 +200,7 @@ class ProductRow: NSView {
         addSubview(nameBtn)
         nameBtn.alphaValue = 0 // 透明点击层：点名字区域=启动
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 42),
+            heightAnchor.constraint(equalToConstant: 44),
             dot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             dot.centerYAnchor.constraint(equalTo: centerYAnchor),
             dot.widthAnchor.constraint(equalToConstant: 9),
@@ -205,19 +209,20 @@ class ProductRow: NSView {
             nameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             subLabel.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
             subLabel.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 1),
-            wakeBtn.trailingAnchor.constraint(equalTo: stopBtn.leadingAnchor, constant: -6),
+            subLabel.trailingAnchor.constraint(lessThanOrEqualTo: wakeBtn.leadingAnchor, constant: -10),
+            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: wakeBtn.leadingAnchor, constant: -10),
+            wakeBtn.trailingAnchor.constraint(equalTo: stopBtn.leadingAnchor, constant: -8),
             wakeBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
-            wakeBtn.widthAnchor.constraint(equalToConstant: 54),
+            wakeBtn.widthAnchor.constraint(equalToConstant: 52),
             wakeBtn.heightAnchor.constraint(equalToConstant: 22),
-            stopBtn.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            stopBtn.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
             stopBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
-            stopBtn.widthAnchor.constraint(equalToConstant: 46),
+            stopBtn.widthAnchor.constraint(equalToConstant: 44),
             stopBtn.heightAnchor.constraint(equalToConstant: 22),
             nameBtn.leadingAnchor.constraint(equalTo: leadingAnchor),
             nameBtn.topAnchor.constraint(equalTo: topAnchor),
             nameBtn.trailingAnchor.constraint(equalTo: wakeBtn.leadingAnchor, constant: -6),
             nameBtn.bottomAnchor.constraint(equalTo: bottomAnchor),
-            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: wakeBtn.leadingAnchor, constant: -8),
         ])
         wakeBtn.target = self
         wakeBtn.action = #selector(wakeClicked)
@@ -253,6 +258,7 @@ class ProductRow: NSView {
         switch state {
         case .idle:    dot.state = .off
         case .running: dot.state = .on
+        case .partial: dot.state = .warn
         case .waking, .stopping: dot.state = .busy
         }
         if !installed {
@@ -266,8 +272,8 @@ class ProductRow: NSView {
             wakeBtn.restyle(); stopBtn.restyle()
             return
         }
-        wakeBtn.isEnabled = (state == .idle || state == .running)
-        stopBtn.isEnabled = (state == .running)
+        wakeBtn.isEnabled = (state != .waking && state != .stopping)
+        stopBtn.isEnabled = (state == .running || state == .partial)
         switch state {
         case .idle:
             nameLabel.textColor = NSColor.white.withAlphaComponent(0.88)
@@ -278,8 +284,14 @@ class ProductRow: NSView {
         case .running:
             nameLabel.textColor = NSColor.white
             subLabel.textColor = NSColor.systemGreen.withAlphaComponent(0.85)
-            subLabel.stringValue = "运行中 · 端口 \(product.daemonPort)"
+            subLabel.stringValue = "运行中"
             wakeBtn.title = "重启"
+            stopBtn.title = "停止"
+        case .partial:
+            nameLabel.textColor = NSColor.white.withAlphaComponent(0.92)
+            subLabel.textColor = NSColor.systemOrange.withAlphaComponent(0.9)
+            subLabel.stringValue = "客户端运行 · 未挂载"
+            wakeBtn.title = "启动"
             stopBtn.title = "停止"
         case .waking:
             subLabel.textColor = NSColor.systemOrange.withAlphaComponent(0.9)
@@ -297,11 +309,11 @@ class ProductRow: NSView {
     }
 
     @objc private func wakeClicked() {
-        guard installed, state == .idle || state == .running else { return }
+        guard installed, state != .waking, state != .stopping else { return }
         onWake?(product)
     }
     @objc private func stopClicked() {
-        guard installed, state == .running else { return }
+        guard installed, state == .running || state == .partial else { return }
         onStop?(product)
     }
 }
@@ -334,7 +346,7 @@ class HubController: NSObject, NSWindowDelegate {
     var chevronBtn: NSButton!
     var collapsed = false
     let scriptURL: URL
-    let expandedSize = NSSize(width: 260, height: CGFloat(10 + 34 + 6 + PRODUCTS.count * 42 + 10))
+    let expandedSize = NSSize(width: 276, height: CGFloat(10 + 34 + 6 + PRODUCTS.count * 44 + 10))
     let collapsedSize = NSSize(width: 190, height: 44)
 
     init(scriptURL: URL) {
@@ -465,23 +477,38 @@ class HubController: NSObject, NSWindowDelegate {
         panel.setFrame(frame, display: true, animate: true)
     }
 
-    // ---------- 状态探测：能连上 daemon 端口即视为运行中 ----------
+    // ---------- 状态探测：客户端进程 + daemon 端口双确认 ----------
+    // 绿灯要求客户端进程确实在跑；只挂了 daemon（客户端已关）不算运行，
+    // 显示橙色「未挂载」。launchd KeepAlive 会把 daemon 拉着不走，仅探端口会误报在线。
+    static func isClientRunning(_ product: Product) -> Bool {
+        NSWorkspace.shared.runningApplications.contains { app in
+            app.executableURL?.path.hasPrefix("/Applications/\(product.appName).app/") == true
+        }
+    }
+
     func refreshStatuses() {
         var runningCount = 0
         for row in rows {
+            let clientRunning = Self.isClientRunning(row.product)
+            if clientRunning { runningCount += 1 }
             if row.state == .waking || row.state == .stopping { continue }
             let port = row.product.daemonPort
             var req = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/api/status")!)
             req.timeoutInterval = 2
             URLSession.shared.dataTask(with: req) { [weak row] _, response, _ in
-                let up = (response as? HTTPURLResponse)?.statusCode != nil
+                let daemonUp = (response as? HTTPURLResponse)?.statusCode != nil
                 DispatchQueue.main.async {
                     guard let row = row, row.state != .waking, row.state != .stopping else { return }
-                    row.state = up ? .running : .idle
+                    let client = Self.isClientRunning(row.product)
+                    if client && daemonUp {
+                        row.state = .running
+                    } else if client && !daemonUp {
+                        row.state = .partial
+                    } else {
+                        row.state = .idle
+                    }
                 }
             }.resume()
-            // 计数按现有状态先行，随后每轮刷新
-            if row.state == .running { runningCount += 1 }
         }
         updateBadge(runningCount)
     }
