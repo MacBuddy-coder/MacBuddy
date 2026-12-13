@@ -48,9 +48,16 @@ case "$ACTION" in
     launchctl remove "$LABEL" 2>/dev/null || true
     # 2) 退出客户端 App（容忍未运行的情况）
     osascript -e "quit app \"${APP_NAME}\"" >/dev/null 2>&1 || true
-    # 3) 兜底：按端口与数据目录清理残留 daemon 进程
-    PIDS=$(lsof -ti tcp:"$PORT" 2>/dev/null || true)
-    [ -n "$PIDS" ] && kill $PIDS 2>/dev/null || true
+    # 3) 兜底：按端口清理残留 daemon 进程
+    #    只杀 LISTEN 状态的监听进程；若列出全部连接，会把恰好连着该端口
+    #    做状态探测的 Hub 自身也误杀（Hub 每几秒探测一次 /api/status）
+    PIDS=$(lsof -ti tcp:"$PORT" -sTCP:LISTEN 2>/dev/null || true)
+    if [ -n "$PIDS" ]; then
+      for p in $PIDS; do
+        [ "$p" = "$$" ] && continue
+        kill "$p" 2>/dev/null || true
+      done
+    fi
     pkill -f "WorkDaddy/profiles/${PROFILE}" 2>/dev/null || true
     echo "$(date '+%F %T') stop $PROFILE done" >> "$LOG_DIR/hub.log"
     exit 0
