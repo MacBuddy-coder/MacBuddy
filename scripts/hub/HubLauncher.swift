@@ -340,11 +340,33 @@ class AppIcon {
         img.size = NSSize(width: 64, height: 64)
         return img
     }()
+
+    /// 菜单栏用模板图标（单色镂空，随系统深浅色自适应）
+    static let menuBarTemplate: NSImage = {
+        let img = NSImage(size: NSSize(width: 18, height: 18))
+        img.lockFocus()
+        let box = NSBezierPath(roundedRect: NSRect(x: 1.5, y: 1.5, width: 15, height: 15), xRadius: 4.5, yRadius: 4.5)
+        NSColor.black.setFill()
+        box.fill()
+        let tri = NSBezierPath()
+        tri.move(to: NSPoint(x: 7, y: 5.5))
+        tri.line(to: NSPoint(x: 13, y: 9))
+        tri.line(to: NSPoint(x: 7, y: 12.5))
+        tri.close()
+        let prevOp = NSGraphicsContext.current?.compositingOperation
+        NSGraphicsContext.current?.compositingOperation = .destinationOut // 镂空三角
+        tri.fill()
+        NSGraphicsContext.current?.compositingOperation = prevOp ?? .sourceOver
+        img.unlockFocus()
+        img.isTemplate = true
+        return img
+    }()
 }
 
 // ---------- 主控制器 ----------
 class HubController: NSObject, NSWindowDelegate {
     var panel: HubPanel!
+    var statusItem: NSStatusItem!
     var rows: [ProductRow] = []
     var effectView: NSVisualEffectView!
     var stack: NSStackView!
@@ -390,6 +412,8 @@ class HubController: NSObject, NSWindowDelegate {
         stack.spacing = 2
         stack.translatesAutoresizingMaskIntoConstraints = false
         effectView.addSubview(stack)
+
+        buildStatusBarItem()
 
         // ---- 标题行 ----
         let header = NSView()
@@ -474,16 +498,76 @@ class HubController: NSObject, NSWindowDelegate {
         panel.setContentSize(size)
     }
 
+    // ---------- 菜单栏常驻图标 ----------
+    private func buildStatusBarItem() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        guard let btn = statusItem.button else { return }
+        btn.image = AppIcon.menuBarTemplate
+        btn.toolTip = "WorkDaddy Hub"
+        let menu = NSMenu()
+        let toggleTitle = "显示 / 隐藏悬浮条"
+        let item1 = NSMenuItem(title: toggleTitle, action: #selector(togglePanelVisibility), keyEquivalent: "h")
+        item1.target = self
+        menu.addItem(item1)
+        let item2 = NSMenuItem(title: "折叠 / 展开悬浮条", action: #selector(toggleCollapse), keyEquivalent: "c")
+        item2.target = self
+        menu.addItem(item2)
+        menu.addItem(.separator())
+        let quit = NSMenuItem(title: "退出 WorkDaddy Hub", action: #selector(quitHub), keyEquivalent: "q")
+        quit.target = self
+        menu.addItem(quit)
+        statusItem.menu = menu
+    }
+
+    @objc private func togglePanelVisibility() {
+        if panel.isVisible {
+            panel.orderOut(nil)
+        } else {
+            panel.orderFrontRegardless()
+        }
+    }
+
+    @objc private func quitHub() {
+        NSApp.terminate(nil)
+    }
+
     @objc private func toggleCollapse() {
         collapsed.toggle()
         chevronBtn.title = collapsed ? "⌃" : "⌄"
-        for row in rows { row.isHidden = collapsed }
         let target = collapsed ? collapsedSize : expandedSize
-        var frame = panel.frame
-        // 以顶边为锚收起（AppKit 坐标系 y 向上，收起时保持顶边不动需减去高度差）
-        frame.origin.y += (frame.height - target.height)
-        frame.size = target
-        panel.setFrame(frame, display: true, animate: true)
+        let newFrame: NSRect = {
+            var f = panel.frame
+            f.origin.y += (f.height - target.height)
+            f.size = target
+            return f
+        }()
+        if collapsed {
+            // 收起：内容渐隐 + 高度缓动收拢
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.32
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                ctx.allowsImplicitAnimation = true
+                for row in rows { row.animator().alphaValue = 0 }
+                panel.animator().setFrame(newFrame, display: true)
+            }, completionHandler: { [weak self] in
+                guard let self = self else { return }
+                for row in self.rows { row.isHidden = true }
+                self.panel.setFrame(self.panel.frame, display: false) // 固化
+            })
+        } else {
+            // 展开：行先置可见但透明，再随高度缓动淡入
+            for row in rows { row.isHidden = false; row.alphaValue = 0 }
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.32
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                ctx.allowsImplicitAnimation = true
+                for row in rows { row.animator().alphaValue = 1 }
+                panel.animator().setFrame(newFrame, display: true)
+            }, completionHandler: { [weak self] in
+                guard let self = self else { return }
+                for row in self.rows { row.alphaValue = 1 }
+            })
+        }
     }
 
     // ---------- 状态探测：客户端进程 + daemon 端口双确认 ----------
