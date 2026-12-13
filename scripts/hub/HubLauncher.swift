@@ -105,19 +105,24 @@ class StatusDot: NSView {
     }
 }
 
-// ---------- 胶囊按钮：主/次两种风格，悬停渐亮 ----------
+// ---------- 胶囊按钮：图标模式（省宽度），主/次两种风格，悬停渐亮 ----------
 class PillButton: NSButton {
     enum Style { case primary, secondary }
     let pillStyle: Style
     private var hovering = false { didSet { restyle() } }
+    private let usesIcon: Bool
 
-    init(title: String, style: Style) {
+    init(icon: String, style: Style, tip: String) {
         self.pillStyle = style
-        super.init(frame: NSRect(x: 0, y: 0, width: 52, height: 22))
-        self.title = title
+        self.usesIcon = true
+        super.init(frame: NSRect(x: 0, y: 0, width: 26, height: 22))
         isBordered = false
         wantsLayer = true
         setButtonType(.momentaryChange)
+        var sym = NSImage(systemSymbolName: icon, accessibilityDescription: tip)
+        sym = sym?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold))
+        self.image = sym
+        self.toolTip = tip
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -146,21 +151,26 @@ class PillButton: NSButton {
         var fg: NSColor
         switch pillStyle {
         case .primary:
-            let alpha: CGFloat = isEnabled ? (hovering ? 0.95 : 0.80) : 0.22
+            let alpha: CGFloat = isEnabled ? (hovering ? 0.95 : 0.78) : 0.20
             bg = NSColor.controlAccentColor.withAlphaComponent(alpha)
             fg = isEnabled ? NSColor.white.withAlphaComponent(hovering ? 1.0 : 0.92) : NSColor.white.withAlphaComponent(0.30)
         case .secondary:
             let alpha: CGFloat = isEnabled ? (hovering ? 0.20 : 0.12) : 0.06
             bg = NSColor.white.withAlphaComponent(alpha)
-            fg = isEnabled ? NSColor.white.withAlphaComponent(hovering ? 0.95 : 0.80) : NSColor.white.withAlphaComponent(0.25)
+            fg = isEnabled ? NSColor.white.withAlphaComponent(hovering ? 0.95 : 0.78) : NSColor.white.withAlphaComponent(0.25)
         }
         animate {
             l.backgroundColor = bg.cgColor
         }
-        attributedTitle = attr(self.title, fg, size: 11, weight: .medium)
-        // 悬停轻微上浮感
+        if usesIcon {
+            contentTintColor = fg
+        } else {
+            attributedTitle = attr(self.title, fg, size: 11, weight: .medium)
+        }
+        // 悬停轻微放大感
         animate(duration: 0.12) {
-            l.transform = CATransform3DMakeScale(hovering && isEnabled ? 1.04 : 1.0, hovering && isEnabled ? 1.04 : 1.0, 1)
+            let s: CGFloat = hovering && isEnabled ? 1.06 : 1.0
+            l.transform = CATransform3DMakeScale(s, s, 1)
         }
     }
 }
@@ -187,9 +197,9 @@ class ProductRow: NSView {
         nameBtn = NSButton(title: product.title, target: nil, action: nil)
         nameLabel = NSTextField(labelWithString: product.title)
         subLabel = NSTextField(labelWithString: installed ? "未运行" : "未安装")
-        wakeBtn = PillButton(title: "启动", style: .primary)
-        stopBtn = PillButton(title: "停止", style: .secondary)
-        super.init(frame: NSRect(x: 0, y: 0, width: 276, height: 44))
+        wakeBtn = PillButton(icon: "play.fill", style: .primary, tip: "启动 / 接入注入")
+        stopBtn = PillButton(icon: "stop.fill", style: .secondary, tip: "停止并退出客户端")
+        super.init(frame: NSRect(x: 0, y: 0, width: 252, height: 44))
         wantsLayer = true
 
         for v: NSView in [dot, nameLabel, subLabel, wakeBtn, stopBtn] { addSubview(v); v.translatesAutoresizingMaskIntoConstraints = false }
@@ -201,6 +211,8 @@ class ProductRow: NSView {
         nameBtn.alphaValue = 0 // 透明点击层：点名字区域=启动
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: 44),
+            // 行宽固定：所有行的按钮位置完全对齐
+            widthAnchor.constraint(equalToConstant: 252),
             dot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             dot.centerYAnchor.constraint(equalTo: centerYAnchor),
             dot.widthAnchor.constraint(equalToConstant: 9),
@@ -209,19 +221,19 @@ class ProductRow: NSView {
             nameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             subLabel.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
             subLabel.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 1),
-            subLabel.trailingAnchor.constraint(lessThanOrEqualTo: wakeBtn.leadingAnchor, constant: -10),
-            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: wakeBtn.leadingAnchor, constant: -10),
-            wakeBtn.trailingAnchor.constraint(equalTo: stopBtn.leadingAnchor, constant: -8),
+            subLabel.trailingAnchor.constraint(lessThanOrEqualTo: wakeBtn.leadingAnchor, constant: -8),
+            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: wakeBtn.leadingAnchor, constant: -8),
+            wakeBtn.trailingAnchor.constraint(equalTo: stopBtn.leadingAnchor, constant: -6),
             wakeBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
-            wakeBtn.widthAnchor.constraint(equalToConstant: 52),
+            wakeBtn.widthAnchor.constraint(equalToConstant: 26),
             wakeBtn.heightAnchor.constraint(equalToConstant: 22),
-            stopBtn.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            stopBtn.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             stopBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
-            stopBtn.widthAnchor.constraint(equalToConstant: 44),
+            stopBtn.widthAnchor.constraint(equalToConstant: 26),
             stopBtn.heightAnchor.constraint(equalToConstant: 22),
             nameBtn.leadingAnchor.constraint(equalTo: leadingAnchor),
             nameBtn.topAnchor.constraint(equalTo: topAnchor),
-            nameBtn.trailingAnchor.constraint(equalTo: wakeBtn.leadingAnchor, constant: -6),
+            nameBtn.trailingAnchor.constraint(equalTo: wakeBtn.leadingAnchor, constant: -4),
             nameBtn.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
         wakeBtn.target = self
@@ -267,7 +279,6 @@ class ProductRow: NSView {
             subLabel.stringValue = "未安装"
             wakeBtn.isEnabled = false
             stopBtn.isEnabled = false
-            wakeBtn.title = "启动"
             dot.state = .off
             wakeBtn.restyle(); stopBtn.restyle()
             return
@@ -279,30 +290,20 @@ class ProductRow: NSView {
             nameLabel.textColor = NSColor.white.withAlphaComponent(0.88)
             subLabel.textColor = NSColor.white.withAlphaComponent(0.38)
             subLabel.stringValue = "未运行"
-            wakeBtn.title = "启动"
-            stopBtn.title = "停止"
         case .running:
             nameLabel.textColor = NSColor.white
             subLabel.textColor = NSColor.systemGreen.withAlphaComponent(0.85)
             subLabel.stringValue = "运行中"
-            wakeBtn.title = "重启"
-            stopBtn.title = "停止"
         case .partial:
             nameLabel.textColor = NSColor.white.withAlphaComponent(0.92)
             subLabel.textColor = NSColor.systemOrange.withAlphaComponent(0.9)
             subLabel.stringValue = "客户端运行 · 未挂载"
-            wakeBtn.title = "启动"
-            stopBtn.title = "停止"
         case .waking:
             subLabel.textColor = NSColor.systemOrange.withAlphaComponent(0.9)
             subLabel.stringValue = "启动中…"
-            wakeBtn.title = "启动中"
-            stopBtn.title = "停止"
         case .stopping:
             subLabel.textColor = NSColor.systemOrange.withAlphaComponent(0.9)
             subLabel.stringValue = "停止中…"
-            wakeBtn.title = "启动"
-            stopBtn.title = "停止中"
         }
         wakeBtn.restyle()
         stopBtn.restyle()
@@ -318,22 +319,27 @@ class ProductRow: NSView {
     }
 }
 
-// ---------- 渐变 Logo ----------
-class LogoBadge: NSView {
-    override func viewDidMoveToWindow() {
-        wantsLayer = true
-        let grad = CAGradientLayer()
-        grad.colors = [NSColor.controlAccentColor.cgColor, NSColor.systemIndigo.cgColor]
-        grad.startPoint = CGPoint(x: 0, y: 0)
-        grad.endPoint = CGPoint(x: 1, y: 1)
-        grad.cornerRadius = 5
-        grad.frame = bounds
-        layer?.addSublayer(grad)
-    }
-    override func layout() {
-        super.layout()
-        layer?.sublayers?.first?.frame = bounds
-    }
+// ---------- App 图标：渐变圆角方块 + 白色启动三角 ----------
+class AppIcon {
+    static let image: NSImage = {
+        let img = NSImage(size: NSSize(width: 64, height: 64))
+        img.lockFocus()
+        let path = NSBezierPath(roundedRect: NSRect(x: 2, y: 2, width: 60, height: 60), xRadius: 15, yRadius: 15)
+        NSGradient(colors: [
+            NSColor(red: 0.22, green: 0.52, blue: 1.00, alpha: 1),
+            NSColor(red: 0.42, green: 0.34, blue: 0.95, alpha: 1),
+        ])!.draw(in: path, angle: -60)
+        let tri = NSBezierPath()
+        tri.move(to: NSPoint(x: 25, y: 19))
+        tri.line(to: NSPoint(x: 46, y: 32))
+        tri.line(to: NSPoint(x: 25, y: 45))
+        tri.close()
+        NSColor.white.withAlphaComponent(0.96).setFill()
+        tri.fill()
+        img.unlockFocus()
+        img.size = NSSize(width: 64, height: 64)
+        return img
+    }()
 }
 
 // ---------- 主控制器 ----------
@@ -389,8 +395,11 @@ class HubController: NSObject, NSWindowDelegate {
         let header = NSView()
         header.translatesAutoresizingMaskIntoConstraints = false
         header.heightAnchor.constraint(equalToConstant: 30).isActive = true
-        let logo = LogoBadge(frame: NSRect(x: 0, y: 0, width: 18, height: 18))
+        let icon = AppIcon.image
+        NSApp.applicationIconImage = icon // 系统层面（关于窗口/通知等）也显示同一图标
+        let logo = NSImageView(image: icon)
         logo.translatesAutoresizingMaskIntoConstraints = false
+        logo.contentTintColor = nil
         let title = NSTextField(labelWithString: "WorkDaddy Hub")
         title.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
         title.textColor = NSColor.white.withAlphaComponent(0.92)
