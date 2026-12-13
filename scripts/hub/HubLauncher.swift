@@ -446,6 +446,299 @@ class AppIcon {
     }()
 }
 
+struct StringError: Error { init(_ m: String) { message = m }; let message: String }
+
+// ---------- 设置存储（UserDefaults 持久化） ----------
+class HubSettings {
+    static let shared = HubSettings()
+    private let d = UserDefaults.standard
+
+    var showRunCount: Bool { // 菜单栏图标旁显示运行数
+        get { d.object(forKey: "hub.showRunCount") as? Bool ?? true }
+        set { d.set(newValue, forKey: "hub.showRunCount") }
+    }
+    var hoverTooltip: Bool { // 悬停行弹出账号浮窗
+        get { d.object(forKey: "hub.hoverTooltip") as? Bool ?? true }
+        set { d.set(newValue, forKey: "hub.hoverTooltip") }
+    }
+    var autoUpdateCheck: Bool { // 启动时自动检查更新（每日一次）
+        get { d.object(forKey: "hub.autoUpdateCheck") as? Bool ?? true }
+        set { d.set(newValue, forKey: "hub.autoUpdateCheck") }
+    }
+    var lastUpdateCheck: Date? {
+        get { d.object(forKey: "hub.lastUpdateCheck") as? Date }
+        set { d.set(newValue ?? Date.distantPast, forKey: "hub.lastUpdateCheck") }
+    }
+
+    // ---- 开机自启（launchd agent，plist 存在即视为开启） ----
+    static let launchdLabel = "com.workbuddy.workdaddy-hub"
+    var launchdPlistPath: String {
+        NSHomeDirectory() + "/Library/LaunchAgents/\(Self.launchdLabel).plist"
+    }
+    var launchAtLogin: Bool {
+        FileManager.default.fileExists(atPath: launchdPlistPath)
+    }
+
+    @discardableResult
+    func setLaunchAtLogin(_ on: Bool) -> String? { // 返回错误信息（nil=成功）
+        let gui = "gui/\(getuid())"
+        let path = launchdPlistPath
+        func launchctl(_ args: [String]) { // 失败静默：plist 为准
+            let t = Process()
+            t.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+            t.arguments = args
+            try? t.run()
+            t.waitUntilExit()
+        }
+        if on {
+            guard let exec = Bundle.main.executableURL?.path else { return "无法定位 Hub 可执行文件" }
+            let plist: [String: Any] = [
+                "Label": Self.launchdLabel,
+                "ProgramArguments": [exec],
+                "RunAtLoad": true,
+                "KeepAlive": false,
+            ]
+            do {
+                let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+                try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+                try data.write(to: URL(fileURLWithPath: path))
+            } catch {
+                return "写入 launchd 配置失败：\(error.localizedDescription)"
+            }
+            launchctl(["bootstrap", gui, path])
+        } else {
+            launchctl(["bootout", gui, path])
+            try? FileManager.default.removeItem(atPath: path)
+        }
+        return nil
+    }
+}
+
+// ---------- 更新检查：GitHub API 优先，/releases/latest 302 解析兜底（免限流） ----------
+class UpdateChecker {
+    static let repoAPI = "https://api.github.com/repos/MacBuddy-coder/MacBuddy/releases/latest"
+    static let repoWeb = "https://github.com/MacBuddy-coder/MacBuddy/releases/latest"
+    static let releasesPage = "https://github.com/MacBuddy-coder/MacBuddy/releases"
+
+    static func currentVersion() -> String {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0"
+    }
+
+    /// 规范化比较：v5.2.0.10 → [5,2,0,10]，self 低于 latest 则有更新
+    static func isNewer(_ latest: String, than current: String) -> Bool {
+        func nums(_ v: String) -> [Int] {
+            v.trimmingCharacters(in: CharacterSet(charactersIn: "vV "))
+                .split(separator: ".").map { Int($0) ?? 0 }
+        }
+        let a = nums(latest), b = nums(current)
+        for i in 0..<max(a.count, b.count) {
+            let x = i < a.count ? a[i] : 0
+            let y = i < b.count ? b[i] : 0
+            if x != y { return x > y }
+        }
+        return false
+    }
+
+    /// 返回最新 tag；无更新返回 nil；失败返回 .failure(错误信息)
+    static func check(completion: @escaping (Result<String?, StringError>) -> Void) {
+        var req = URLRequest(url: URL(string: repoAPI)!)
+        req.timeoutInterval = 15
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        URLSession.shared.dataTask(with: req) { data, resp, err in
+            if let http = resp as? HTTPURLResponse, http.statusCode == 200,
+               let data = data,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let tag = obj["tag_name"] as? String {
+                completion(.success(tag))
+                return
+            }
+            // 兜底：网页 302 → /releases/tag/<tag>（匿名 API 限流时仍可用）
+            var web = URLRequest(url: URL(string: repoWeb)!)
+            web.timeoutInterval = 15
+            URLSession.shared.dataTask(with: web) { _, resp2, _ in
+                if let url = resp2?.url, url.lastPathComponent.hasPrefix("v") {
+                    completion(.success(url.lastPathComponent))
+                } else {
+                    completion(.failure(StringError(err?.localizedDescription ?? "网络不可达（HTTP \((resp as? HTTPURLResponse)?.statusCode ?? 0)）")))
+                }
+            }.resume()
+        }.resume()
+    }
+}
+
+// ---------- 设置窗口 ----------
+class SettingsPanelController: NSObject, NSWindowDelegate {
+    static let shared = SettingsPanelController()
+    private var window: NSWindow?
+    private var cbCount: NSButton!
+    private var cbTooltip: NSButton!
+    private var cbAutoCheck: NSButton!
+    private var cbLogin: NSButton!
+    private var updateLabel: NSTextField!
+    private var checkBtn: NSButton!
+    private var checking = false
+
+    func show() {
+        if window == nil { build() }
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+        refresh()
+    }
+
+    private func build() {
+        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 300),
+                           styleMask: [.titled, .closable],
+                           backing: .buffered, defer: false)
+        win.title = "WorkDaddy Hub 设置"
+        win.isReleasedWhenClosed = false
+        win.delegate = self
+        win.center()
+        window = win
+
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 380, height: 300))
+        content.translatesAutoresizingMaskIntoConstraints = false
+        win.contentView = content
+
+        let stack = NSStackView(views: [])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 20),
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -24),
+        ])
+
+        func checkbox(_ title: String, _ sel: Selector) -> NSButton {
+            let b = NSButton(title: title, target: self, action: sel)
+            b.setButtonType(.switch)
+            b.font = NSFont.systemFont(ofSize: 13)
+            b.translatesAutoresizingMaskIntoConstraints = false
+            b.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            return b
+        }
+
+        cbCount = checkbox("菜单栏图标旁显示运行中的产品数", #selector(toggleCount))
+        cbTooltip = checkbox("悬停客户端行时显示账号浮窗", #selector(toggleTooltip))
+        cbAutoCheck = checkbox("每天自动检查一次更新", #selector(toggleAutoCheck))
+        cbLogin = checkbox("开机自动启动 WorkDaddy Hub", #selector(toggleLogin))
+        stack.addArrangedSubview(cbCount)
+        stack.addArrangedSubview(cbTooltip)
+        stack.addArrangedSubview(cbAutoCheck)
+        stack.addArrangedSubview(cbLogin)
+        for b in [cbCount!, cbTooltip!, cbAutoCheck!, cbLogin!] {
+            b.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+
+        // 更新区
+        let sep = NSBox()
+        sep.boxType = .separator
+        stack.setCustomSpacing(14, after: cbLogin)
+        stack.addArrangedSubview(sep)
+        sep.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+        let verLabel = NSTextField(labelWithString: "当前版本 \(UpdateChecker.currentVersion())")
+        verLabel.font = NSFont.systemFont(ofSize: 12)
+        verLabel.textColor = .secondaryLabelColor
+        stack.addArrangedSubview(verLabel)
+
+        let row = NSStackView(views: [])
+        row.orientation = .horizontal
+        row.spacing = 8
+        checkBtn = NSButton(title: "检查更新", target: self, action: #selector(checkUpdates))
+        checkBtn.controlSize = .small
+        let openBtn = NSButton(title: "打开发布页", target: self, action: #selector(openReleases))
+        openBtn.controlSize = .small
+        row.addArrangedSubview(checkBtn)
+        row.addArrangedSubview(openBtn)
+        stack.addArrangedSubview(row)
+
+        updateLabel = NSTextField(labelWithString: "")
+        updateLabel.font = NSFont.systemFont(ofSize: 11)
+        updateLabel.textColor = .secondaryLabelColor
+        updateLabel.lineBreakMode = .byTruncatingTail
+        stack.addArrangedSubview(updateLabel)
+        updateLabel.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor).isActive = true
+
+        // 高度自适应：窗口拉高一点容纳所有内容
+        win.setContentSize(NSSize(width: 380, height: 330))
+        refresh()
+    }
+
+    func refresh() {
+        let s = HubSettings.shared
+        cbCount.state = s.showRunCount ? .on : .off
+        cbTooltip.state = s.hoverTooltip ? .on : .off
+        cbAutoCheck.state = s.autoUpdateCheck ? .on : .off
+        cbLogin.state = s.launchAtLogin ? .on : .off
+    }
+
+    func setUpdateMessage(_ text: String, color: NSColor) {
+        updateLabel?.stringValue = text
+        updateLabel?.textColor = color
+    }
+
+    func beginCheck() {
+        guard !checking else { return }
+        checking = true
+        checkBtn.isEnabled = false
+        setUpdateMessage("正在检查更新…", color: .secondaryLabelColor)
+        UpdateChecker.check { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.checking = false
+                self.checkBtn.isEnabled = true
+                HubSettings.shared.lastUpdateCheck = Date()
+                let current = UpdateChecker.currentVersion()
+                switch result {
+                case .success(let tag):
+                    controller.newVersionTag = (tag != nil && UpdateChecker.isNewer(tag!, than: current)) ? tag : nil
+                    controller.syncUpdateMenuItem()
+                    if let tag = controller.newVersionTag {
+                        self.setUpdateMessage("发现新版本 \(tag)，可打开发布页下载", color: .systemOrange)
+                    } else {
+                        self.setUpdateMessage("已是最新版本 v\(current)", color: .systemGreen)
+                    }
+                case .failure(let msg):
+                    self.setUpdateMessage("检查失败：\(msg)", color: .systemRed)
+                }
+            }
+        }
+    }
+
+    // ---- 动作 ----
+    @objc private func toggleCount() {
+        HubSettings.shared.showRunCount = cbCount.state == .on
+        controller.updateMenuBarNow()
+    }
+    @objc private func toggleTooltip() {
+        HubSettings.shared.hoverTooltip = cbTooltip.state == .on
+        if !HubSettings.shared.hoverTooltip { controller.closeTooltipForSettings() }
+    }
+    @objc private func toggleAutoCheck() {
+        HubSettings.shared.autoUpdateCheck = cbAutoCheck.state == .on
+    }
+    @objc private func toggleLogin() {
+        let on = cbLogin.state == .on
+        if let err = HubSettings.shared.setLaunchAtLogin(on) {
+            setUpdateMessage(err, color: .systemRed)
+            cbLogin.state = on ? .off : .on
+        }
+    }
+    @objc private func checkUpdates() { beginCheck() }
+    @objc private func openReleases() {
+        if let url = URL(string: UpdateChecker.releasesPage) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        window = nil
+    }
+}
+
 // ---------- 主控制器：纯菜单栏 ----------
 class HubController: NSObject {
     static let tooltipWidth: CGFloat = 296
@@ -461,6 +754,10 @@ class HubController: NSObject {
     var hoverWorkItem: DispatchWorkItem?
     private var accountCache: [String: (accounts: [AccountInfo], at: Date)] = [:]
     private var accountLoading: Set<String> = []
+
+    // 设置/更新
+    var newVersionTag: String?
+    var updateMenuItem: NSMenuItem?
 
     init(scriptURL: URL) {
         self.scriptURL = scriptURL
@@ -498,11 +795,25 @@ class HubController: NSObject {
         }
 
         menu.addItem(.separator())
+        let settings = NSMenuItem(title: "设置…", action: #selector(openSettings), keyEquivalent: ",")
+        settings.target = self
+        settings.isEnabled = true
+        menu.addItem(settings)
         let quit = NSMenuItem(title: "退出 WorkDaddy Hub", action: #selector(quitHub), keyEquivalent: "q")
         quit.target = self
         quit.isEnabled = true
         menu.addItem(quit)
         statusItem.menu = menu
+
+        // 启动后自动检查更新（每日至多一次），静默进行
+        if HubSettings.shared.autoUpdateCheck {
+            let last = HubSettings.shared.lastUpdateCheck ?? .distantPast
+            if Date().timeIntervalSince(last) > 24 * 3600 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+                    self?.checkForUpdates(silent: true)
+                }
+            }
+        }
 
         // 菜单收起时确保浮窗关闭
         NotificationCenter.default.addObserver(self, selector: #selector(menuClosed),
@@ -516,6 +827,70 @@ class HubController: NSObject {
     @objc private func menuClosed() {
         cancelTooltip()
         hideTooltip()
+    }
+
+    // ---------- 设置 / 检查更新 ----------
+    @objc private func openSettings() {
+        SettingsPanelController.shared.show()
+    }
+
+    /// 菜单里的「发现新版本」入口：有新版本时显示并可点击直达发布页
+    func syncUpdateMenuItem() {
+        if let item = updateMenuItem {
+            menu?.removeItem(item)
+            updateMenuItem = nil
+        }
+        guard let tag = newVersionTag, let menu = menu else { return }
+        let item = NSMenuItem(title: "发现新版本 \(tag) · 打开下载页", action: #selector(openReleases), keyEquivalent: "")
+        item.target = self
+        item.isEnabled = true
+        let idx = menu.indexOfItem(withTarget: self, andAction: #selector(openSettings))
+        menu.insertItem(item, at: idx >= 0 ? idx : menu.numberOfItems - 2)
+        updateMenuItem = item
+        statusItem?.button?.toolTip = "WorkDaddy Hub · 新版本 \(tag) 可用"
+    }
+
+    func checkForUpdates(silent: Bool) {
+        UpdateChecker.check { [weak self] result in
+            DispatchQueue.main.async {
+                HubSettings.shared.lastUpdateCheck = Date()
+                guard let self = self else { return }
+                let current = UpdateChecker.currentVersion()
+                switch result {
+                case .success(let tag):
+                    self.newVersionTag = (tag != nil && UpdateChecker.isNewer(tag!, than: current)) ? tag : nil
+                    self.syncUpdateMenuItem()
+                    if !silent {
+                        if self.newVersionTag != nil {
+                            SettingsPanelController.shared.setUpdateMessage("发现新版本 \(tag!)，可打开发布页下载", color: .systemOrange)
+                        } else {
+                            SettingsPanelController.shared.setUpdateMessage("已是最新版本 v\(current)", color: .systemGreen)
+                        }
+                    }
+                case .failure(let msg):
+                    if !silent {
+                        SettingsPanelController.shared.setUpdateMessage("检查失败：\(msg)", color: .systemRed)
+                    }
+                }
+            }
+        }
+    }
+
+    @objc private func openReleases() {
+        if let url = URL(string: UpdateChecker.releasesPage) {
+            NSApp.activate(ignoringOtherApps: true)
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    /// 设置面板关闭账号浮窗时调用
+    func closeTooltipForSettings() {
+        cancelTooltip()
+        hideTooltip()
+    }
+
+    func updateMenuBarNow() {
+        updateMenuBar()
     }
 
     // ---------- 状态探测：客户端进程 + daemon 端口双确认 ----------
@@ -552,11 +927,11 @@ class HubController: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in self?.updateMenuBar() }
     }
 
-    /// 菜单栏动态显示：图标旁标注运行中的产品数
+    /// 菜单栏动态显示：图标旁标注运行中的产品数（可在设置中关闭）
     private func updateMenuBar() {
         guard let btn = statusItem?.button else { return }
         let n = rows.filter { $0.state == .running }.count
-        if n > 0 {
+        if n > 0 && HubSettings.shared.showRunCount {
             let p = NSMutableParagraphStyle()
             let title = NSAttributedString(string: " \(n)", attributes: [
                 .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
@@ -576,7 +951,7 @@ class HubController: NSObject {
     // ---------- 悬停浮窗：账号数 / 积分 / 签到 / 连签 / 到期 ----------
     private func scheduleTooltip(_ row: ProductRow) {
         cancelTooltip()
-        guard row.installed else { return }
+        guard HubSettings.shared.hoverTooltip, row.installed else { return }
         let work = DispatchWorkItem { [weak self, weak row] in
             guard let self = self, let row = row else { return }
             self.showTooltip(row)
