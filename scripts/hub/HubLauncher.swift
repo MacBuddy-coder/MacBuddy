@@ -1,7 +1,7 @@
 // WorkDaddy Hub —— 四合一桌面悬浮启动器
 // 常驻悬浮小组件：自动发现已装的 WorkBuddy / WorkBuddy AI / CodeBuddy 系列，
-// 点击即可唤醒对应产品（daemon + CDP 注入链路），支持多个客户端同时运行。
-// 非激活面板：点击不抢焦点；可折叠成小圆球；窗口位置自动记忆。
+// 每行提供「启动/重启」「停止」按钮；点击即完成 daemon + CDP 注入链路的唤醒/停止。
+// 非激活面板：点击不抢焦点；可折叠成小圆球；窗口位置自动记忆；悬停/状态均带动效。
 
 import AppKit
 
@@ -26,63 +26,301 @@ class HubPanel: NSPanel {
     override var canBecomeMain: Bool { true }
 }
 
-// ---------- 状态圆点 ----------
+// ---------- 小工具 ----------
+private func attr(_ text: String, _ color: NSColor, size: CGFloat, weight: NSFont.Weight) -> NSAttributedString {
+    let p = NSMutableParagraphStyle()
+    p.alignment = .center
+    return NSAttributedString(string: text, attributes: [
+        .font: NSFont.systemFont(ofSize: size, weight: weight),
+        .foregroundColor: color,
+        .paragraphStyle: p,
+    ])
+}
+
+private func animate(_ changes: () -> Void, duration: TimeInterval = 0.18) {
+    CATransaction.begin()
+    CATransaction.setAnimationDuration(duration)
+    changes()
+    CATransaction.commit()
+}
+
+// ---------- 状态圆点：灰=停止，绿光=运行，橙脉冲=处理中 ----------
 class StatusDot: NSView {
-    var running = false { didSet { update() } }
-    override func viewDidMoveToWindow() { layer?.cornerRadius = 4 }
-    private func update() {
-        layer?.backgroundColor = (running ? NSColor.systemGreen : NSColor.systemGray.withAlphaComponent(0.55)).cgColor
+    enum State { case off, on, busy }
+    var state: State = .off { didSet { apply() } }
+
+    override func viewDidMoveToWindow() {
+        wantsLayer = true
+        apply()
     }
-    override func draw(_ dirtyRect: NSRect) {
+    override func layout() {
+        super.layout()
         layer?.cornerRadius = bounds.width / 2
-        update()
+    }
+
+    private func apply() {
+        guard let l = layer else { return }
+        l.cornerRadius = bounds.width / 2
+        l.borderWidth = 0
+        l.shadowOffset = .zero
+        switch state {
+        case .off:
+            stopPulse()
+            l.backgroundColor = NSColor.white.withAlphaComponent(0.16).cgColor
+            l.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
+            l.borderWidth = 1
+            l.shadowOpacity = 0
+        case .on:
+            stopPulse()
+            l.backgroundColor = NSColor.systemGreen.cgColor
+            l.shadowColor = NSColor.systemGreen.cgColor
+            l.shadowOpacity = 0.65
+            l.shadowRadius = 3.5
+        case .busy:
+            l.backgroundColor = NSColor.systemOrange.cgColor
+            l.shadowColor = NSColor.systemOrange.cgColor
+            l.shadowOpacity = 0.55
+            l.shadowRadius = 3
+            startPulse()
+        }
+    }
+
+    private func startPulse() {
+        guard layer?.animation(forKey: "pulse") == nil else { return }
+        let anim = CABasicAnimation(keyPath: "opacity")
+        anim.fromValue = 1.0
+        anim.toValue = 0.35
+        anim.duration = 0.7
+        anim.autoreverses = true
+        anim.repeatCount = .infinity
+        anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        layer?.add(anim, forKey: "pulse")
+    }
+    private func stopPulse() {
+        layer?.removeAnimation(forKey: "pulse")
+    }
+}
+
+// ---------- 胶囊按钮：主/次两种风格，悬停渐亮 ----------
+class PillButton: NSButton {
+    enum Style { case primary, secondary }
+    let pillStyle: Style
+    private var hovering = false { didSet { restyle() } }
+
+    init(title: String, style: Style) {
+        self.pillStyle = style
+        super.init(frame: NSRect(x: 0, y: 0, width: 52, height: 22))
+        self.title = title
+        isBordered = false
+        wantsLayer = true
+        setButtonType(.momentaryChange)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        layer?.cornerRadius = 7
+        restyle()
+    }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for ta in trackingAreas where ta.owner === self && ta.userInfo == nil {
+            removeTrackingArea(ta)
+        }
+        if window != nil {
+            addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil))
+        }
+    }
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+
+    func restyle() {
+        guard let l = layer else { return }
+        l.cornerRadius = 7
+        l.borderWidth = 0
+        var bg: NSColor
+        var fg: NSColor
+        switch pillStyle {
+        case .primary:
+            let alpha: CGFloat = isEnabled ? (hovering ? 0.95 : 0.80) : 0.22
+            bg = NSColor.controlAccentColor.withAlphaComponent(alpha)
+            fg = isEnabled ? NSColor.white.withAlphaComponent(hovering ? 1.0 : 0.92) : NSColor.white.withAlphaComponent(0.30)
+        case .secondary:
+            let alpha: CGFloat = isEnabled ? (hovering ? 0.20 : 0.12) : 0.06
+            bg = NSColor.white.withAlphaComponent(alpha)
+            fg = isEnabled ? NSColor.white.withAlphaComponent(hovering ? 0.95 : 0.80) : NSColor.white.withAlphaComponent(0.25)
+        }
+        animate {
+            l.backgroundColor = bg.cgColor
+        }
+        attributedTitle = attr(self.title, fg, size: 11, weight: .medium)
+        // 悬停轻微上浮感
+        animate(duration: 0.12) {
+            l.transform = CATransform3DMakeScale(hovering && isEnabled ? 1.04 : 1.0, hovering && isEnabled ? 1.04 : 1.0, 1)
+        }
     }
 }
 
 // ---------- 产品行 ----------
 class ProductRow: NSView {
-    let dot = StatusDot(frame: NSRect(x: 0, y: 0, width: 8, height: 8))
-    let button: NSButton
+    enum State { case idle, running, waking, stopping }
     let product: Product
-    var busy = false
+    let dot = StatusDot(frame: NSRect(x: 0, y: 0, width: 9, height: 9))
+    let nameBtn: NSButton
+    let nameLabel: NSTextField
+    let subLabel: NSTextField
+    let wakeBtn: PillButton
+    let stopBtn: PillButton
+    var installed: Bool
+    var state: State = .idle { didSet { apply() } }
     var onWake: ((Product) -> Void)?
+    var onStop: ((Product) -> Void)?
+    private var hovering = false { didSet { applyHover() } }
 
     init(product: Product, installed: Bool) {
         self.product = product
-        button = NSButton(title: installed ? product.title : "\(product.title)（未安装）", target: nil, action: nil)
-        super.init(frame: NSRect(x: 0, y: 0, width: 220, height: 28))
+        self.installed = installed
+        nameBtn = NSButton(title: product.title, target: nil, action: nil)
+        nameLabel = NSTextField(labelWithString: product.title)
+        subLabel = NSTextField(labelWithString: installed ? "未运行" : "未安装")
+        wakeBtn = PillButton(title: "启动", style: .primary)
+        stopBtn = PillButton(title: "停止", style: .secondary)
+        super.init(frame: NSRect(x: 0, y: 0, width: 236, height: 42))
         wantsLayer = true
-        button.isBordered = false
-        button.translatesAutoresizingMaskIntoConstraints = false
-        button.target = self
-        button.action = #selector(clicked)
-        dot.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(dot)
-        addSubview(button)
+
+        for v: NSView in [dot, nameLabel, subLabel, wakeBtn, stopBtn] { addSubview(v); v.translatesAutoresizingMaskIntoConstraints = false }
+        nameBtn.isBordered = false
+        nameBtn.translatesAutoresizingMaskIntoConstraints = false
+        nameBtn.target = self
+        nameBtn.action = #selector(wakeClicked)
+        addSubview(nameBtn)
+        nameBtn.alphaValue = 0 // 透明点击层：点名字区域=启动
         NSLayoutConstraint.activate([
-            dot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            heightAnchor.constraint(equalToConstant: 42),
+            dot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             dot.centerYAnchor.constraint(equalTo: centerYAnchor),
-            dot.widthAnchor.constraint(equalToConstant: 8),
-            dot.heightAnchor.constraint(equalToConstant: 8),
-            button.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 8),
-            button.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            button.centerYAnchor.constraint(equalTo: centerYAnchor),
-            heightAnchor.constraint(equalToConstant: 28),
+            dot.widthAnchor.constraint(equalToConstant: 9),
+            dot.heightAnchor.constraint(equalToConstant: 9),
+            nameLabel.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 9),
+            nameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            subLabel.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
+            subLabel.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 1),
+            wakeBtn.trailingAnchor.constraint(equalTo: stopBtn.leadingAnchor, constant: -6),
+            wakeBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
+            wakeBtn.widthAnchor.constraint(equalToConstant: 54),
+            wakeBtn.heightAnchor.constraint(equalToConstant: 22),
+            stopBtn.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            stopBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
+            stopBtn.widthAnchor.constraint(equalToConstant: 46),
+            stopBtn.heightAnchor.constraint(equalToConstant: 22),
+            nameBtn.leadingAnchor.constraint(equalTo: leadingAnchor),
+            nameBtn.topAnchor.constraint(equalTo: topAnchor),
+            nameBtn.trailingAnchor.constraint(equalTo: wakeBtn.leadingAnchor, constant: -6),
+            nameBtn.bottomAnchor.constraint(equalTo: bottomAnchor),
+            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: wakeBtn.leadingAnchor, constant: -8),
         ])
+        wakeBtn.target = self
+        wakeBtn.action = #selector(wakeClicked)
+        stopBtn.target = self
+        stopBtn.action = #selector(stopClicked)
         if !installed {
-            button.isEnabled = false
+            wakeBtn.isEnabled = false
+            stopBtn.isEnabled = false
         }
+        apply()
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    @objc private func clicked() {
-        guard !busy else { return }
-        onWake?(product)
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for ta in trackingAreas where ta.owner === self && ta.userInfo == nil {
+            removeTrackingArea(ta)
+        }
+        if window != nil {
+            addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil))
+        }
+    }
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+
+    private func applyHover() {
+        animate {
+            layer?.backgroundColor = NSColor.white.withAlphaComponent(hovering ? 0.06 : 0.0).cgColor
+        }
     }
 
-    func setBusy(_ busy: Bool) {
-        self.busy = busy
-        button.title = busy ? "\(product.title) 唤醒中…" : product.title
+    private func apply() {
+        switch state {
+        case .idle:    dot.state = .off
+        case .running: dot.state = .on
+        case .waking, .stopping: dot.state = .busy
+        }
+        if !installed {
+            nameLabel.textColor = NSColor.white.withAlphaComponent(0.30)
+            subLabel.textColor = NSColor.white.withAlphaComponent(0.25)
+            subLabel.stringValue = "未安装"
+            wakeBtn.isEnabled = false
+            stopBtn.isEnabled = false
+            wakeBtn.title = "启动"
+            dot.state = .off
+            wakeBtn.restyle(); stopBtn.restyle()
+            return
+        }
+        wakeBtn.isEnabled = (state == .idle || state == .running)
+        stopBtn.isEnabled = (state == .running)
+        switch state {
+        case .idle:
+            nameLabel.textColor = NSColor.white.withAlphaComponent(0.88)
+            subLabel.textColor = NSColor.white.withAlphaComponent(0.38)
+            subLabel.stringValue = "未运行"
+            wakeBtn.title = "启动"
+            stopBtn.title = "停止"
+        case .running:
+            nameLabel.textColor = NSColor.white
+            subLabel.textColor = NSColor.systemGreen.withAlphaComponent(0.85)
+            subLabel.stringValue = "运行中 · 端口 \(product.daemonPort)"
+            wakeBtn.title = "重启"
+            stopBtn.title = "停止"
+        case .waking:
+            subLabel.textColor = NSColor.systemOrange.withAlphaComponent(0.9)
+            subLabel.stringValue = "启动中…"
+            wakeBtn.title = "启动中"
+            stopBtn.title = "停止"
+        case .stopping:
+            subLabel.textColor = NSColor.systemOrange.withAlphaComponent(0.9)
+            subLabel.stringValue = "停止中…"
+            wakeBtn.title = "启动"
+            stopBtn.title = "停止中"
+        }
+        wakeBtn.restyle()
+        stopBtn.restyle()
+    }
+
+    @objc private func wakeClicked() {
+        guard installed, state == .idle || state == .running else { return }
+        onWake?(product)
+    }
+    @objc private func stopClicked() {
+        guard installed, state == .running else { return }
+        onStop?(product)
+    }
+}
+
+// ---------- 渐变 Logo ----------
+class LogoBadge: NSView {
+    override func viewDidMoveToWindow() {
+        wantsLayer = true
+        let grad = CAGradientLayer()
+        grad.colors = [NSColor.controlAccentColor.cgColor, NSColor.systemIndigo.cgColor]
+        grad.startPoint = CGPoint(x: 0, y: 0)
+        grad.endPoint = CGPoint(x: 1, y: 1)
+        grad.cornerRadius = 5
+        grad.frame = bounds
+        layer?.addSublayer(grad)
+    }
+    override func layout() {
+        super.layout()
+        layer?.sublayers?.first?.frame = bounds
     }
 }
 
@@ -92,8 +330,12 @@ class HubController: NSObject, NSWindowDelegate {
     var rows: [ProductRow] = []
     var effectView: NSVisualEffectView!
     var stack: NSStackView!
+    var badgeLabel: NSTextField!
+    var chevronBtn: NSButton!
     var collapsed = false
     let scriptURL: URL
+    let expandedSize = NSSize(width: 260, height: CGFloat(10 + 34 + 6 + PRODUCTS.count * 42 + 10))
+    let collapsedSize = NSSize(width: 190, height: 44)
 
     init(scriptURL: URL) {
         self.scriptURL = scriptURL
@@ -119,8 +361,10 @@ class HubController: NSObject, NSWindowDelegate {
         effectView.state = .active
         effectView.appearance = NSAppearance(named: .vibrantDark)
         effectView.wantsLayer = true
-        effectView.layer?.cornerRadius = 14
+        effectView.layer?.cornerRadius = 16
         effectView.layer?.masksToBounds = true
+        effectView.layer?.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
+        effectView.layer?.borderWidth = 1
 
         stack = NSStackView(views: [])
         stack.orientation = .vertical
@@ -129,28 +373,65 @@ class HubController: NSObject, NSWindowDelegate {
         stack.translatesAutoresizingMaskIntoConstraints = false
         effectView.addSubview(stack)
 
-        // 标题行 + 折叠按钮
-        let header = NSStackView(views: [])
-        header.orientation = .horizontal
+        // ---- 标题行 ----
+        let header = NSView()
         header.translatesAutoresizingMaskIntoConstraints = false
+        header.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        let logo = LogoBadge(frame: NSRect(x: 0, y: 0, width: 18, height: 18))
+        logo.translatesAutoresizingMaskIntoConstraints = false
         let title = NSTextField(labelWithString: "WorkDaddy Hub")
-        title.font = NSFont.boldSystemFont(ofSize: 12)
-        title.textColor = .white.withAlphaComponent(0.85)
-        let toggle = NSButton(title: "—", target: self, action: #selector(toggleCollapse))
-        toggle.isBordered = false
-        toggle.font = NSFont.systemFont(ofSize: 12)
-        header.addArrangedSubview(title)
-        header.addArrangedSubview(toggle)
+        title.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        title.textColor = NSColor.white.withAlphaComponent(0.92)
+        title.translatesAutoresizingMaskIntoConstraints = false
+        badgeLabel = NSTextField(labelWithString: "空闲")
+        badgeLabel.font = NSFont.systemFont(ofSize: 10, weight: .medium)
+        badgeLabel.textColor = NSColor.white.withAlphaComponent(0.55)
+        badgeLabel.wantsLayer = true
+        badgeLabel.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.09).cgColor
+        badgeLabel.layer?.cornerRadius = 8
+        badgeLabel.alignment = .center
+        badgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        badgeLabel.heightAnchor.constraint(equalToConstant: 16).isActive = true
+        badgeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
+        chevronBtn = NSButton(title: "⌄", target: self, action: #selector(toggleCollapse))
+        chevronBtn.isBordered = false
+        chevronBtn.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        chevronBtn.contentTintColor = NSColor.white.withAlphaComponent(0.55)
+        chevronBtn.translatesAutoresizingMaskIntoConstraints = false
+        header.addSubview(logo)
+        header.addSubview(title)
+        header.addSubview(badgeLabel)
+        header.addSubview(chevronBtn)
+        NSLayoutConstraint.activate([
+            logo.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 2),
+            logo.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            logo.widthAnchor.constraint(equalToConstant: 18),
+            logo.heightAnchor.constraint(equalToConstant: 18),
+            title.leadingAnchor.constraint(equalTo: logo.trailingAnchor, constant: 7),
+            title.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            badgeLabel.leadingAnchor.constraint(greaterThanOrEqualTo: title.trailingAnchor, constant: 8),
+            badgeLabel.trailingAnchor.constraint(equalTo: chevronBtn.leadingAnchor, constant: -8),
+            badgeLabel.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            badgeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 40),
+            chevronBtn.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -4),
+            chevronBtn.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            chevronBtn.widthAnchor.constraint(equalToConstant: 22),
+        ])
+        // 点击 logo/标题也能折叠/展开
+        let click = NSClickGestureRecognizer(target: self, action: #selector(toggleCollapse))
+        for v in [logo, title] as [NSView] { v.addGestureRecognizer(click) }
         stack.addArrangedSubview(header)
 
+        // ---- 产品行 ----
         var first = true
         for p in PRODUCTS {
             let installed = FileManager.default.fileExists(atPath: "/Applications/\(p.appName).app")
             let row = ProductRow(product: p, installed: installed)
-            row.onWake = { [weak self] product in self?.wake(product) }
+            row.onWake = { [weak self] product in self?.run(product, action: "wake") }
+            row.onStop = { [weak self] product in self?.run(product, action: "stop") }
             rows.append(row)
             stack.addArrangedSubview(row)
-            if first { stack.setCustomSpacing(8, after: header) ; first = false }
+            if first { stack.setCustomSpacing(8, after: header); first = false }
         }
 
         panel.contentView = effectView
@@ -174,57 +455,70 @@ class HubController: NSObject, NSWindowDelegate {
 
     @objc private func toggleCollapse() {
         collapsed.toggle()
+        chevronBtn.title = collapsed ? "⌃" : "⌄"
         for row in rows { row.isHidden = collapsed }
-        let newSize = collapsed ? NSSize(width: 150, height: 42) : NSSize(width: 240, height: CGFloat(58 + rows.count * 30))
+        let target = collapsed ? collapsedSize : expandedSize
         var frame = panel.frame
-        let dy = frame.height - newSize.height
-        frame.origin.y += dy
-        frame.size = newSize
+        // 以顶边为锚收起（AppKit 坐标系 y 向上，收起时保持顶边不动需减去高度差）
+        frame.origin.y += (frame.height - target.height)
+        frame.size = target
         panel.setFrame(frame, display: true, animate: true)
-        if collapsed { refreshStatuses() }
     }
 
     // ---------- 状态探测：能连上 daemon 端口即视为运行中 ----------
     func refreshStatuses() {
+        var runningCount = 0
         for row in rows {
+            if row.state == .waking || row.state == .stopping { continue }
             let port = row.product.daemonPort
             var req = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/api/status")!)
             req.timeoutInterval = 2
             URLSession.shared.dataTask(with: req) { [weak row] _, response, _ in
-                let up = (response as? HTTPURLResponse) != nil
-                DispatchQueue.main.async { row?.dot.running = up }
+                let up = (response as? HTTPURLResponse)?.statusCode != nil
+                DispatchQueue.main.async {
+                    guard let row = row, row.state != .waking, row.state != .stopping else { return }
+                    row.state = up ? .running : .idle
+                }
             }.resume()
+            // 计数按现有状态先行，随后每轮刷新
+            if row.state == .running { runningCount += 1 }
         }
+        updateBadge(runningCount)
     }
 
-    // ---------- 唤醒：调 hub.sh <profile> ----------
-    func wake(_ product: Product) {
+    private func updateBadge(_ n: Int) {
+        badgeLabel.stringValue = n > 0 ? "\(n) 运行" : "空闲"
+    }
+
+    // ---------- 唤醒/停止：调 hub.sh <action> <profile> ----------
+    func run(_ product: Product, action: String) {
         guard let row = rows.first(where: { $0.product.profile == product.profile }) else { return }
-        row.setBusy(true)
+        row.state = action == "wake" ? .waking : .stopping
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/bin/bash")
-        task.arguments = [scriptURL.path, product.profile]
+        task.arguments = [scriptURL.path, action, product.profile]
         task.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory()]
         let pipe = Pipe()
         task.standardOutput = pipe
         task.standardError = pipe
         task.terminationHandler = { [weak self, weak row] _ in
             DispatchQueue.main.async {
-                row?.setBusy(false)
+                guard let row = row else { return }
+                row.state = .idle
                 self?.refreshStatuses()
             }
         }
         do {
             try task.run()
         } catch {
-            row.setBusy(false)
+            row.state = .idle
         }
     }
 
     // ---------- 位置记忆 ----------
     private func restoreFrame() -> NSRect {
         let defaults = UserDefaults.standard
-        let size = NSSize(width: 240, height: CGFloat(58 + PRODUCTS.count * 30))
+        let size = expandedSize
         if let origin = defaults.string(forKey: "hub.frame.origin") {
             let parts = origin.split(separator: ",").compactMap { Double($0) }
             if parts.count == 2 {
@@ -246,9 +540,8 @@ class HubController: NSObject, NSWindowDelegate {
 }
 
 // ---------- 入口 ----------
-let args = CommandLine.arguments
 let scriptPath = Bundle.main.path(forResource: "hub", ofType: "sh", inDirectory: nil)
-    ?? (Bundle.main.resourceURL?.appendingPathComponent("scripts/hub.sh").path)
+    ?? (Bundle.main.resourceURL?.appendingPathComponent("hub.sh").path)
     ?? ""
 
 let app = NSApplication.shared
