@@ -28,6 +28,14 @@ case "$PROFILE" in
   *) PROFILE="workbuddy-cn"; APP_NAME="WorkBuddy"; APP_BIN="/Applications/WorkBuddy.app/Contents/MacOS/Electron"; DEFAULT_DATA_DIR="$HOME/Library/Application Support/WorkDaddy"; DEFAULT_UI_PORT=47832; DEFAULT_CDP_PORT=9222; AUTH_DEFAULT="$HOME/Library/Application Support/CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info" ;;
 esac
 
+# workbuddy-target.json 目标机制只服务 workbuddy 两款：daemon 端 getProfile 对
+# codebuddy 类型直接返回基础 profile，不读 target 文件；给 codebuddy 跑
+# workbuddy-target.js --configure 只会报「profile 只能是 workbuddy-cn/ai」并中断启动。
+case "$PROFILE" in
+  codebuddy-cn|codebuddy-intl) WORKBUDDY_TARGET_ENABLED=0 ;;
+  *) WORKBUDDY_TARGET_ENABLED=1 ;;
+esac
+
 # 企业版可能在 /Applications 下使用不同的 .app 名称。官方路径优先，
 # 其次按 profile 过滤候选，避免 CN 误选 WorkBuddy AI 的单实例。
 discover_workbuddy_app() {
@@ -148,7 +156,7 @@ resolve_cdp_port() {
 resolve_cdp_port
 
 # 若用户通过 workbuddy-target.json 指定了企业客户端，配置优先于自动发现。
-if [ -f "$DIR/scripts/workbuddy-target.js" ]; then
+if [ "$WORKBUDDY_TARGET_ENABLED" = 1 ] && [ -f "$DIR/scripts/workbuddy-target.js" ]; then
   TARGET_ERR="/tmp/workdaddy-target-$$.err"
   TARGET_BIN="$("$NODE_BIN" "$DIR/scripts/workbuddy-target.js" --resolve --profile="$PROFILE" --data-dir="$DATA_DIR" 2>"$TARGET_ERR")" || {
     echo "错误：WorkBuddy 目标配置无效: $(tr '\n' ' ' <"$TARGET_ERR")"
@@ -164,7 +172,7 @@ fi
 
 # 单个企业客户端自动发现时也要持久化目标；否则启动路径虽然指向企业
 # .app，daemon 仍会按官方 profile 读取 workbuddy-desktop.info。
-if [ -z "${TARGET_BIN:-}" ] && [ -n "$APP_BIN" ]; then
+if [ "$WORKBUDDY_TARGET_ENABLED" = 1 ] && [ -z "${TARGET_BIN:-}" ] && [ -n "$APP_BIN" ]; then
   official_name="WorkBuddy"
   [ "$PROFILE" = workbuddy-ai ] && official_name="WorkBuddy AI"
   if [ "$APP_NAME" != "$official_name" ]; then
@@ -180,6 +188,7 @@ if [ -z "${TARGET_BIN:-}" ] && [ -n "$APP_BIN" ]; then
 fi
 
 # 候选不唯一或自动扫描不到时交给 macOS 原生应用选择器，由用户明确选择并自动记住结果。
+# codebuddy 不持久化 target 文件，选择器只用于确定 APP_BIN，不再回写配置。
 if [ -z "${TARGET_BIN:-}" ] && [ -z "$APP_BIN" ]; then
   SELECTED_APP="$(osascript <<'APPLESCRIPT' 2>/dev/null
 try
@@ -203,13 +212,16 @@ APPLESCRIPT
     echo "错误：所选应用不是可用的 WorkBuddy 客户端: $SELECTED_APP"
     exit 1
   fi
-  if ! "$NODE_BIN" "$DIR/scripts/workbuddy-target.js" --configure --platform darwin \
-      --profile="$PROFILE" --binary="$APP_BIN" --data-dir="$DATA_DIR" >/dev/null 2>"$TARGET_ERR"; then
-    echo "错误：无法保存所选 WorkBuddy 客户端: $(tr '\n' ' ' <"$TARGET_ERR")"
+  if [ "$WORKBUDDY_TARGET_ENABLED" = 1 ]; then
+    if ! "$NODE_BIN" "$DIR/scripts/workbuddy-target.js" --configure --platform darwin \
+        --profile="$PROFILE" --binary="$APP_BIN" --data-dir="$DATA_DIR" >/dev/null 2>"$TARGET_ERR"; then
+      echo "错误：无法保存所选 WorkBuddy 客户端: $(tr '\n' ' ' <"$TARGET_ERR")"
+      rm -f "$TARGET_ERR"
+      exit 1
+    fi
     rm -f "$TARGET_ERR"
-    exit 1
+    TARGET_BIN="$APP_BIN"
   fi
-  rm -f "$TARGET_ERR"
 fi
 
 # 清理旧版常驻服务和旧 profile 自启项，但保留账号数据；daemon 仅由本次手动执行启动。
