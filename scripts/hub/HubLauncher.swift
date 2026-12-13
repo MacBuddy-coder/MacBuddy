@@ -488,11 +488,13 @@ class HubController: NSObject, NSWindowDelegate {
     }
 
     private func constrain(_ size: NSSize) {
+        let bottom = stack.bottomAnchor.constraint(equalTo: effectView.bottomAnchor, constant: -10)
+        bottom.priority = NSLayoutConstraint.Priority(900) // 允许折叠时窗口缩小而不断约束
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: effectView.topAnchor, constant: 10),
             stack.leadingAnchor.constraint(equalTo: effectView.leadingAnchor, constant: 12),
             stack.trailingAnchor.constraint(equalTo: effectView.trailingAnchor, constant: -12),
-            stack.bottomAnchor.constraint(equalTo: effectView.bottomAnchor, constant: -10),
+            bottom,
         ])
         effectView.frame = NSRect(x: 0, y: 0, width: size.width, height: size.height)
         panel.setContentSize(size)
@@ -535,37 +537,36 @@ class HubController: NSObject, NSWindowDelegate {
         collapsed.toggle()
         chevronBtn.title = collapsed ? "⌃" : "⌄"
         let target = collapsed ? collapsedSize : expandedSize
-        let newFrame: NSRect = {
-            var f = panel.frame
-            f.origin.y += (f.height - target.height)
-            f.size = target
-            return f
-        }()
+        var newFrame = panel.frame
+        newFrame.origin.y += (newFrame.height - target.height)
+        newFrame.size = target
         if collapsed {
-            // 收起：内容渐隐 + 高度缓动收拢
+            // 收起：隐藏行释放占位 → 内容渐隐 + 高度缓动收拢
+            for row in rows { row.isHidden = true }
             NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = 0.32
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                ctx.allowsImplicitAnimation = true
-                for row in rows { row.animator().alphaValue = 0 }
                 panel.animator().setFrame(newFrame, display: true)
             }, completionHandler: { [weak self] in
                 guard let self = self else { return }
-                for row in self.rows { row.isHidden = true }
-                self.panel.setFrame(self.panel.frame, display: false) // 固化
+                self.panel.setFrame(self.panel.frame, display: false) // 固化最终 frame
             })
         } else {
-            // 展开：行先置可见但透明，再随高度缓动淡入
+            // 展开：窗口先缓动放大，行保持可见
             for row in rows { row.isHidden = false; row.alphaValue = 0 }
             NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = 0.32
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                ctx.allowsImplicitAnimation = true
-                for row in rows { row.animator().alphaValue = 1 }
                 panel.animator().setFrame(newFrame, display: true)
             }, completionHandler: { [weak self] in
                 guard let self = self else { return }
-                for row in self.rows { row.alphaValue = 1 }
+                for row in self.rows { row.animator().alphaValue = 1 }
+            })
+            // 行淡入与窗口展开并行
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.25
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                for row in rows { row.animator().alphaValue = 1 }
             })
         }
     }
