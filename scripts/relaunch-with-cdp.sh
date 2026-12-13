@@ -99,8 +99,17 @@ UI_PORT="${WBSWITCH_PORT:-$DEFAULT_UI_PORT}"
 AUTH_FILE="${WBSWITCH_AUTH_FILE:-$AUTH_DEFAULT}"
 CDP_PORT_FILE="$DATA_DIR/cdp-port.json"
 
-# 统一使用的 node 路径（优先系统 PATH，兜底用 managed runtime）
-NODE_BIN="$(command -v node || echo /Users/h/.workbuddy/binaries/node/versions/22.22.2/bin/node)"
+# 统一使用的 node 路径：系统 PATH → managed runtime（current → 最新版本目录）→ Homebrew → 旧版兜底
+NODE_BIN="$(command -v node 2>/dev/null || true)"
+if [ -z "$NODE_BIN" ]; then
+  if [ -x "$HOME/.workbuddy/binaries/node/versions/current/bin/node" ]; then
+    NODE_BIN="$HOME/.workbuddy/binaries/node/versions/current/bin/node"
+  else
+    NODE_BIN="$(ls -d "$HOME"/.workbuddy/binaries/node/versions/*/bin/node 2>/dev/null | sort -V | tail -1 || true)"
+  fi
+fi
+[ -z "$NODE_BIN" ] && NODE_BIN="$(command -v /opt/homebrew/bin/node /usr/local/bin/node 2>/dev/null | head -1 || true)"
+[ -z "$NODE_BIN" ] && NODE_BIN="/Users/h/.workbuddy/binaries/node/versions/22.22.2/bin/node"
 REPORTER="$DIR/scripts/sentry-report.js"
 report_relaunch_failure() {
   local code="$1"
@@ -134,6 +143,20 @@ is_workbuddy_cdp() {
     *) curl -fsS --max-time 1 "http://127.0.0.1:$1/json/version" 2>/dev/null | grep -qiE 'WorkBuddy|CodeBuddy' ;;
   esac
 }
+# 归属校验：该 CDP 端口的宿主进程必须是当前 profile 的 App。
+# is_workbuddy_cdp 只认「WorkBuddy/CodeBuddy」字样，多产品并跑时会把别家客户端
+# 的端口当成自己的（如 CN 复用 AI 的 9223，导致自家客户端绑不上端口）。
+is_profile_cdp() {
+  local pid cmd
+  for pid in $(pgrep -f "remote-debugging-port=$1" 2>/dev/null); do
+    cmd="$(ps -p "$pid" -o command= 2>/dev/null)"
+    case "$cmd" in
+      *"/$APP_NAME.app/"*) return 0 ;;
+    esac
+  done
+  return 1
+}
+
 resolve_cdp_port() {
   local saved="" p
   if [ -f "$CDP_PORT_FILE" ]; then saved="$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$CDP_PORT_FILE" | head -1)"; fi
@@ -143,9 +166,9 @@ resolve_cdp_port() {
   for p in $(seq 9222 9232); do candidates="$candidates $p"; done
   candidates="$candidates 9333"
   for p in $candidates; do
-    if is_workbuddy_cdp "$p"; then PORT="$p"; break; fi
+    if is_workbuddy_cdp "$p" && is_profile_cdp "$p"; then PORT="$p"; break; fi
   done
-  if ! is_workbuddy_cdp "$PORT"; then
+  if ! is_profile_cdp "$PORT"; then
     for p in $candidates; do if ! port_in_use "$p"; then PORT="$p"; break; fi; done
   fi
   if ! valid_port "$PORT"; then echo "错误：9222-9232、9333 均被占用，无法启动 CDP"; exit 1; fi
