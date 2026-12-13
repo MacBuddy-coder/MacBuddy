@@ -2263,6 +2263,43 @@ function makeUpdateCandidate(source, rel, order) {
   };
 }
 
+// GitHub API 被限流（403/429）或不可达时的网页兜底：
+// 1) /releases/latest 固定 302，从 Location 取最新 tag——普通页面，不受匿名 API 60 次/h 限流约束；
+// 2) /releases/expanded_assets/<tag> 列出资产清单，合成 rel 后复用 makeUpdateCandidate 全套
+//    （资产挑选/URL 白名单校验/SHA256SUMS.txt checksumsUrl 派生），下载与校验链路零改动。
+function githubWebCandidate(source, order) {
+  // 网页兜底通常发生在 API 已出问题（限流/网络抖动）的场景，链路更慢：放宽到 25s 并各重试一次。
+  const webTimeout = Math.max(UPDATE_REQ_TIMEOUT * 2.5, 25000);
+  const get = (url) => httpsGet(url, webTimeout).catch((err) => httpsGet(url, webTimeout));
+  return get(`https://github.com/${UPDATE_REPO}/releases/latest`).then(({ status, headers }) => {
+    if (status !== 302 || !headers || !headers.location) {
+      throw new Error('releases/latest 未按预期重定向 (HTTP ' + status + ')');
+    }
+    const m = String(headers.location).match(/\/releases\/tag\/([^/?#]+)/);
+    if (!m) throw new Error('重定向地址无法解析 tag: ' + headers.location);
+    const tag = decodeURIComponent(m[1]);
+    return httpsGet(`https://github.com/${UPDATE_REPO}/releases/expanded_assets/${encodeURIComponent(tag)}`)
+      .then(({ status: assetsStatus, body }) => {
+        if (assetsStatus !== 200) throw new Error('expanded_assets HTTP ' + assetsStatus);
+        const names = [];
+        // 只取 download/ 后的最后一段文件名（<tag>/<name> 的 <name>），避免把 tag 拼进资产名。
+        const re = /\/releases\/download\/[^"/?#]+\/([^"/?#]+)/g;
+        let m2;
+        while ((m2 = re.exec(String(body))) !== null) {
+          const name = decodeURIComponent(m2[1]);
+          if (name && !names.includes(name)) names.push(name);
+        }
+        if (!names.length) throw new Error('expanded_assets 未解析到任何资产');
+        return makeUpdateCandidate(source, {
+          tag_name: tag,
+          html_url: `https://github.com/${UPDATE_REPO}/releases/tag/${tag}`,
+          body: '',
+          assets: names.map((name) => ({ name, browser_download_url: `${source.downloadRoot}/${tag}/${name}` })),
+        }, order);
+      });
+  });
+}
+
 // 检查更新：同时请求所有更新源，选择最高版本（同版本优先有包），结果写缓存。
 function checkUpdate(force) {
   if (IS_WIN) return checkUpdateWindows(force);
@@ -2294,6 +2331,14 @@ function checkUpdate(force) {
   }).catch((err) => {
     log(`[update] ${source.id} 源检查失败: ${err.message}`);
     updateDebug('check-source-failed', { source: source.id, api: source.api, error: err.message });
+    // GitHub API 限流/不可达时降级到 Releases 网页（非 API 端点，无限流）。
+    if (source.id === 'github') {
+      return githubWebCandidate(source, orderIndex).catch((err2) => {
+        log(`[update] ${source.id} 网页兜底也失败: ${err2.message}`);
+        updateDebug('check-web-fallback-failed', { source: source.id, error: err2.message });
+        return null;
+      });
+    }
     return null;
   }));
   return Promise.all(attempts)
