@@ -4726,9 +4726,11 @@ async function reloadWorkBuddyPage(options = {}) {
     });
   });
   let frameId = null;
+  let currentPageUrl = null;
   try {
     const tree = await withTimeout(cdpSend('Page.getFrameTree'), 10000, '读取 WorkBuddy 页面状态');
     frameId = tree && tree.frameTree && tree.frameTree.frame && tree.frameTree.frame.id;
+    currentPageUrl = tree && tree.frameTree && tree.frameTree.frame && tree.frameTree.frame.url;
   } catch (error) {
     log(`[cdp] 获取主页面 frame 失败，将在页面加载完成后注入: ${error.message}`);
   }
@@ -4738,8 +4740,7 @@ async function reloadWorkBuddyPage(options = {}) {
       navigationPlan = await withTimeout(readRendererAccountSnapshot(options.account.uid), 10000, '读取切换后的 WorkBuddy 账号');
     } catch (_) {
       try {
-        const pageUrl = tree && tree.frameTree && tree.frameTree.frame && tree.frameTree.frame.url;
-        navigationPlan = buildAccountSnapshotFromLocalMeta(options.account.uid, pageUrl);
+        navigationPlan = buildAccountSnapshotFromLocalMeta(options.account.uid, currentPageUrl);
         log('[cdp] 渲染进程快照未就绪，已改用本地账号资料构造快照导航');
       } catch (error) {
         log('[cdp] 账号快照导航失败，回退页面刷新: ' + error.message);
