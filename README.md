@@ -1,9 +1,11 @@
-# WorkDaddy
+# MacBuddy
 
-WorkBuddy / CodeBuddy 桌面端增强助手。一套纯 Node.js 运行时构建 **WorkDaddy**、**WorkDaddy AI**、**CodeDaddy CN**、**CodeDaddy** 四个客户端壳，外加常驻 macOS 菜单栏的四合一启动器 **WorkDaddy Hub**。多账号独立备份、账号池互通、点切即用；自动签到与积分管理；免打扰模式让 AI 无人值守跑长任务；跨账号会话迁移、异常中断自动续接；账号与配置全部留在本机，走本机回环 CDP 注入。
+**MacBuddy** 是一套面向 Mac 的 AI 编码客户端增强工具集，为 WorkBuddy 与 CodeBuddy 桌面端提供多账号、自动化与体验增强能力。项目维护重点在 **macOS 12+（Apple Silicon）**，旗下构建并维护五个产品：**WorkDaddy**、**WorkDaddy AI**、**CodeDaddy CN**、**CodeDaddy** 四个客户端壳，以及常驻 macOS 菜单栏的四合一启动器 **WorkDaddy Hub**。
+
+多账号独立备份、账号池互通、点切即用；自动签到与积分管理；免打扰模式让 AI 无人值守跑长任务；跨账号会话迁移、异常中断自动续接；账号与配置全部留在本机，走本机回环 CDP 注入。
 
 - 项目仓库：https://github.com/MacBuddy-coder/MacBuddy
-- 当前版本：`5.2.0.10`（`DAEMON_BUILD_ID = release-5.2.0.10-macos-release`）
+- 当前版本：`6.0.0.0`（`DAEMON_BUILD_ID = release-6.0.0.0-macos-release`）
 - 平台：**macOS 12+（当前维护重点）**；Windows / Linux 脚本保留
 
 ## 产品矩阵
@@ -44,7 +46,7 @@ WorkBuddy / CodeBuddy 桌面端增强助手。一套纯 Node.js 运行时构建 
 从 [Releases](https://github.com/MacBuddy-coder/MacBuddy/releases) 下载对应产品的 DMG（五个包 + `SHA256SUMS.txt`）：
 
 ```bash
-shasum -a 256 -c <(curl -sL https://github.com/MacBuddy-coder/MacBuddy/releases/download/v5.2.0.10/SHA256SUMS.txt | grep workdaddyhub)
+shasum -a 256 -c <(curl -sL https://github.com/MacBuddy-coder/MacBuddy/releases/download/v6.0.0.0/SHA256SUMS.txt | grep workdaddyhub)
 ```
 
 - 系统要求：macOS 12+，Apple Silicon（DMG 为 arm64 构建）
@@ -70,7 +72,7 @@ bash scripts/build-hub-app.sh [--dmg]
 
 # Windows：原生启动器与全量安装包（需要 Git Bash、Inno Setup 6、Python、Go 1.24+）
 powershell -File scripts/build-windows-native.ps1
-powershell -File scripts/build-win-release.ps1 -Version 5.2.0.10
+powershell -File scripts/build-win-release.ps1 -Version 6.0.0.0
 ```
 
 `release/` 是产物目录，不要直接改里面的脚本当作修复；修复必须落在 `scripts/` 再重新构建。全量构建与不指定 profile 的打包会先调用 `scripts/clean-release.js` 清空旧产物（保留 `.cache/` 工具链）。
@@ -104,7 +106,7 @@ git config core.hooksPath .githooks
 
 - 推送任意分支或发起 PR：只做校验，不发布。
 - 推送到 `master` 时，若 `scripts/daemon.js` 的 `DAEMON_VERSION` 对应的 `v<版本>` 标签尚不存在，自动构建 Windows 侧 4 个产品 × Setup/Portable 共 8 个主包与 `SHA256SUMS.txt` 并发布 Release。
-- macOS 侧 DMG 与 Hub 由 `scripts/build-mac-dmg.sh` / `scripts/build-hub-app.sh --dmg` 本地构建后追加到同一 Release（当前 `v5.2.0.10` 共 6 个资产）。
+- macOS 侧 DMG 与 Hub 由 `scripts/build-mac-dmg.sh` / `scripts/build-hub-app.sh --dmg` 本地构建后追加到同一 Release（当前 `v6.0.0.0` 共 6 个资产）。
 - 版本号必须与 README、`DAEMON_BUILD_ID` 同步，否则 `check-release-config.js` 校验失败。
 
 ## 许可
