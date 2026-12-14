@@ -3387,6 +3387,44 @@ function watchClientExitForShutdown() {
 
 let backupTimer = null;
 let nativeAuthSyncTail = Promise.resolve();
+// 原生登录态恢复风暴熔断参数：3 分钟窗口内同一 uid 恢复 ≥3 次即暂停自动恢复。
+const NATIVE_RECOVER_STORM_WINDOW_MS = 3 * 60 * 1000;
+const NATIVE_RECOVER_STORM_MAX = 3;
+const nativeRecoverStorm = { uid: '', hits: [] };
+// refresh token 已被服务端吊销（12153/session revoked）的账号：自动恢复与轮换候选
+// 必须跳过，否则 daemon 会反复把一个必然失败的登录态写回客户端并触发窗口重载。
+const REVOKED_ACCOUNTS_FILE = path.join(DATA_DIR, 'revoked-accounts.json');
+let revokedAccountsCache = null;
+function loadRevokedAccounts() {
+  if (revokedAccountsCache) return revokedAccountsCache;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(REVOKED_ACCOUNTS_FILE, 'utf8'));
+    revokedAccountsCache = new Map(Object.entries(parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}));
+  } catch (_) { revokedAccountsCache = new Map(); }
+  return revokedAccountsCache;
+}
+function markAccountRevoked(uid, reason) {
+  const key = String(uid || '').trim();
+  if (!key || !/^[A-Za-z0-9_-]{1,128}$/.test(key)) return;
+  const store = loadRevokedAccounts();
+  if (store.has(key)) return;
+  store.set(key, { revokedAt: Date.now(), reason: String(reason || '').slice(0, 200) });
+  try {
+    fs.mkdirSync(path.dirname(REVOKED_ACCOUNTS_FILE), { recursive: true, mode: 0o700 });
+    const temp = `${REVOKED_ACCOUNTS_FILE}.tmp.${process.pid}`;
+    fs.writeFileSync(temp, JSON.stringify(Object.fromEntries(store), null, 2) + '\n', { mode: 0o600 });
+    fs.renameSync(temp, REVOKED_ACCOUNTS_FILE);
+  } catch (_) {}
+  log(`[account-health] 账号 ${uid} 登录态已被服务端吊销，暂停其自动恢复与轮换: ${String(reason || '').slice(0, 120)}`);
+}
+function clearAccountRevoked(uid) {
+  const store = loadRevokedAccounts();
+  if (store.delete(String(uid || '').trim())) {
+    try {
+      fs.writeFileSync(REVOKED_ACCOUNTS_FILE, JSON.stringify(Object.fromEntries(store), null, 2) + '\n', { mode: 0o600 });
+    } catch (_) {}
+  }
+}
 const CODEBUDDY_NATIVE_STATE_FILE = path.join(DATA_DIR, 'codebuddy-native-state.json');
 function readCodeBuddyNativeState() {
   if (!codeBuddyNative) return null;
@@ -3427,14 +3465,37 @@ function readCodeBuddyBackupSession(uid) {
 }
 async function recoverCodeBuddyNativeSession() {
   if (!codeBuddyNative) return null;
+  // 恢复风暴熔断：恢复成功本身会触发 CodeBuddy 扩展宿主/IDE 窗口重载；若原生态
+  // 随即又被清空（切换竞态、官方登出、页面 reload），恢复→重载→清空→再恢复会
+  // 变成死循环，用户看到的是客户端反复闪退。同一 uid 在窗口期内恢复达到阈值后
+  // 暂停自动恢复，交给用户手动处理。
+  const now = Date.now();
+  const rememberedForStorm = String((readCodeBuddyNativeState() || {}).uid || '');
+  nativeRecoverStorm.hits = (nativeRecoverStorm.hits || []).filter((t) => now - t < NATIVE_RECOVER_STORM_WINDOW_MS);
+  if (rememberedForStorm && nativeRecoverStorm.uid === rememberedForStorm &&
+      nativeRecoverStorm.hits.length >= NATIVE_RECOVER_STORM_MAX) {
+    log(`[sync] 原生登录态恢复暂停: uid=${rememberedForStorm} 在 ${Math.round(NATIVE_RECOVER_STORM_WINDOW_MS / 1000)}s 内已恢复 ${nativeRecoverStorm.hits.length} 次，疑似恢复风暴，请手动登录或切换账号`);
+    return null;
+  }
+  const revoked = loadRevokedAccounts();
+  const accounts = listAccounts(DATA_DIR).filter((account) => !revoked.has(String(account.uid || '')));
+  if (revoked.size) {
+    const blocked = listAccounts(DATA_DIR).filter((account) => revoked.has(String(account.uid || ''))).map((a) => a.uid);
+    if (blocked.length) log(`[sync] 跳过已吊销账号的自动恢复: ${blocked.join(', ')}`);
+  }
   const recovered = await recoverNativeSession({
     native: codeBuddyNative,
-    accounts: listAccounts(DATA_DIR),
+    accounts,
     state: readCodeBuddyNativeState(),
     primaryUid: primaryAccountStore.get(),
     readSession: readCodeBuddyBackupSession,
   });
   if (!recovered) return null;
+  if (nativeRecoverStorm.uid !== recovered.uid) {
+    nativeRecoverStorm.uid = recovered.uid;
+    nativeRecoverStorm.hits = [];
+  }
+  nativeRecoverStorm.hits.push(now);
   writeCodeBuddyNativeState(recovered.uid, false);
   log(`[sync] CodeBuddy 原生登录态已自动恢复 uid=${recovered.uid}`);
   return recovered.session;
@@ -6427,6 +6488,9 @@ async function performAccountTokenRefresh(uid, options) {
   }
   const result = await refreshAuthToken(auth, { apiHost: PROFILE.apiHost, fetchImpl: globalThis.fetch, now });
   if (!result.ok) {
+    // 服务端明确吊销（12153 / session revoked）：该账号在重新登录前不可能恢复，
+    // 必须从自动恢复与轮换候选中摘除，否则恢复循环会反复重载客户端窗口。
+    if (/12153|session revoked/i.test(String(result.error || ''))) markAccountRevoked(uid, result.error);
     log(`[token-refresh] 账号 ${uid} 刷新失败: ${redactDiagnosticText(result.error, 300)}`);
     return { root, refreshed: false, error: result.error };
   }
