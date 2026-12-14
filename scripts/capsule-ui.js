@@ -1465,12 +1465,31 @@ function buildCapsuleUiModule() {
           state.acctError = '读取账号失败：' + ((err && err.message) || String(err));
           renderAcctPopover();
         });
+      // daemon 侧积分余额是异步后台刷新：面板打开瞬间的首次请求可能拿到的还是
+      // 旧缓存，几秒后才写回。打开期间 4s 后补拉一次，并每 30s 轮询重渲染，
+      // 让消耗/到账自动落到面板上，不再依赖手动「刷新积分」。
+      clearInterval(state.acctPollTimer);
+      clearTimeout(state.acctRepullTimer);
+      const repollAccounts = () => {
+        if (!state.acctOpen) return;
+        loadAccounts(true)
+          .then(() => {
+            if (!state.acctOpen) return;
+            renderAcctPopover();
+            renderAcctCapsule();
+          })
+          .catch(() => { /* 下一次轮询会再试 */ });
+      };
+      state.acctRepullTimer = setTimeout(repollAccounts, 4000);
+      state.acctPollTimer = setInterval(repollAccounts, 30000);
     }
 
     function closeAcctPopover() {
       state.acctOpen = false;
       state.acctConfirmUid = null;
       clearTimeout(state.acctConfirmTimer);
+      clearInterval(state.acctPollTimer);
+      clearTimeout(state.acctRepullTimer);
       acctPop.classList.remove('open');
       acctPop.style.transform = '';
       ctxShadow?.getElementById('acct-pill')?.classList.remove('open');
