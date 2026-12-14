@@ -498,9 +498,25 @@ function isLegacyDataDir(dataDir) {
 //   macOS: ~/Library/Application Support/...   Windows: %LOCALAPPDATA%\...   Linux: ~/.local/share/...
 // 正常路径已由 profile 给出；此处的兜底仅在 profile 未提供 authFile 时使用。
 const ACTIVE_PROFILE = getProfile();
+
+// 客户端 5.9.x（2026-12-14 起）把认证存储迁到 $WORKBUDDY_CONFIG_DIR（默认 ~/.workbuddy）/auth/：
+// 首次启动把旧路径文件复制过去并写 <file>.migrated 标记，此后客户端只读写新路径
+// （外部变更监听 FileAuthenticationStorage / 启动 restore 都基于新路径），旧路径彻底
+// 不再被消费。WorkDaddy 读写必须跟随迁移，否则写旧路径客户端无反应、读旧路径拿到
+// 过期登录态——表现为「面板当前账号与客户端真实登录账号永远不一致」。
+function resolveMigratedAuthFile(defaultFile) {
+  if (!defaultFile) return defaultFile;
+  const configDir = String(process.env.WORKBUDDY_CONFIG_DIR || '').trim() || path.join(os.homedir(), '.workbuddy');
+  const candidate = path.join(configDir, 'auth', path.basename(defaultFile));
+  try {
+    if (fs.existsSync(candidate) || fs.existsSync(`${candidate}.migrated`)) return candidate;
+  } catch (_) { /* 路径不可读时按未迁移处理 */ }
+  return defaultFile;
+}
+
 const AUTH_FILE = process.env.WBSWITCH_AUTH_FILE !== undefined
   ? process.env.WBSWITCH_AUTH_FILE
-  : (ACTIVE_PROFILE.authFile === null ? null : (ACTIVE_PROFILE.authFile || path.join(
+  : resolveMigratedAuthFile(ACTIVE_PROFILE.authFile === null ? null : (ACTIVE_PROFILE.authFile || path.join(
       plat.extensionAuth,
       'workbuddy-desktop.info'
     )));
@@ -2007,7 +2023,19 @@ function backupPath(dataDir, uid) {
 /** WorkBuddy ignores auth files while this marker exists; retire it after a switch. */
 function retireLogoutMarker(log = () => {}, file = AUTH_FILE) {
   const marker = file ? `${file}.logged-out` : LOGOUT_MARKER;
-  if (!marker || !fs.existsSync(marker)) return false;
+  // 客户端自己的 logout marker（<file>.logout-origin.json，token 过期时由
+  // workbuddy-daemon 写入）会让 FileAuthenticationStorage.restore 命中后无视
+  // 文件内容按登出处理——它只反映历史过期事件，切换写入的是有效登录态，一并清理。
+  const clientMarker = file ? `${file}.logout-origin.json` : null;
+  let cleaned = false;
+  if (clientMarker && fs.existsSync(clientMarker)) {
+    try {
+      fs.unlinkSync(clientMarker);
+      cleaned = true;
+      log('[switch] 已清理客户端登出标记 (logout-origin)');
+    } catch (_) {}
+  }
+  if (!marker || !fs.existsSync(marker)) return cleaned;
   try {
     const retired = `${marker}.retired.${process.pid}.${Date.now()}`;
     fs.renameSync(marker, retired);
