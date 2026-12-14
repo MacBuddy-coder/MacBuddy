@@ -4737,7 +4737,13 @@ async function reloadWorkBuddyPage(options = {}) {
     try {
       navigationPlan = await withTimeout(readRendererAccountSnapshot(options.account.uid), 10000, '读取切换后的 WorkBuddy 账号');
     } catch (_) {
-      log('[cdp] 账号快照导航失败，回退页面刷新');
+      try {
+        const pageUrl = tree && tree.frameTree && tree.frameTree.frame && tree.frameTree.frame.url;
+        navigationPlan = buildAccountSnapshotFromLocalMeta(options.account.uid, pageUrl);
+        log('[cdp] 渲染进程快照未就绪，已改用本地账号资料构造快照导航');
+      } catch (error) {
+        log('[cdp] 账号快照导航失败，回退页面刷新: ' + error.message);
+      }
     }
   }
   const pending = armPendingReloadInjection(frameId);
@@ -4817,6 +4823,31 @@ async function readRendererAccountSnapshot(expectedUid) {
     if (profile[key] !== undefined && profile[key] !== null) snapshot[key] = profile[key];
   }
   const url = new URL(profile.href);
+  url.searchParams.set('accountSnapshot', encodeURIComponent(JSON.stringify(snapshot)));
+  return { snapshot, url: url.href };
+}
+
+// 渲染进程还没跟上新账号（切换竞态，wb.account.profile() 仍返回旧账号）时，
+// 用本地账号备份里的资料直接构造账号快照导航地址。绝不能回退到保留旧 URL 的
+// 纯 Page.reload——那会让页面停留在旧账号的登录上下文，出现「面板当前账号
+// 与客户端真实登录账号不一致」。
+function buildAccountSnapshotFromLocalMeta(uid, pageUrl) {
+  const wanted = String(uid || '').trim();
+  if (!wanted) throw new Error('缺少目标账号 uid');
+  if (!pageUrl || !/^(file|https?):/.test(pageUrl)) throw new Error('无法获取当前页面地址');
+  const meta = listAccounts(DATA_DIR).find(account => String(account.uid) === wanted);
+  if (!meta) throw new Error('本地账号备份不存在: ' + wanted);
+  const snapshot = {
+    version: 1,
+    uid: String(meta.uid),
+    nickname: String(meta.nickname || meta.phone || meta.uid).slice(0, 64),
+    type: String(meta.type || 'personal'),
+    savedAt: Date.now(),
+  };
+  for (const key of ['editionType', 'enterpriseId', 'enterpriseName', 'enterpriseUserName', 'avatarUrl', 'isPro', 'isAdmin', 'oneidAccountId', 'enableArdotDesign', 'showDefaultPermission']) {
+    if (meta[key] !== undefined && meta[key] !== null && meta[key] !== '') snapshot[key] = meta[key];
+  }
+  const url = new URL(pageUrl);
   url.searchParams.set('accountSnapshot', encodeURIComponent(JSON.stringify(snapshot)));
   return { snapshot, url: url.href };
 }
