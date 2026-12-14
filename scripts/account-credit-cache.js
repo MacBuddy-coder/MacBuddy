@@ -25,19 +25,33 @@ function nearestExpiry(account) {
 }
 function createAccountCreditCache(dataDir) {
   const file = path.join(dataDir, 'account-credit-cache.json');
+  // uid -> { data, fetchedAt }; fetchedAt drives stale-while-revalidate refresh.
   const entries = new Map();
   try {
     for (const [uid, value] of Object.entries(JSON.parse(fs.readFileSync(file, 'utf8')))) {
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(uid) || !value || typeof value !== 'object') continue;
-      entries.set(uid, projection({ credits: value.credits, unlimited: value.creditUnlimited, segments: value.creditSegments }));
+      entries.set(uid, {
+        data: projection({ credits: value.credits, unlimited: value.creditUnlimited, segments: value.creditSegments }),
+        fetchedAt: typeof value.fetchedAt === 'number' && Number.isFinite(value.fetchedAt) ? value.fetchedAt : 0,
+      });
     }
   } catch (_) { /* A missing or corrupt optional cache is safe to discard. */ }
-  function get(uid) { return entries.has(uid) ? structuredClone(entries.get(uid)) : {}; }
-  function set(uid, result) {
-    if (!/^[A-Za-z0-9_-]{1,128}$/.test(uid)) return;
-    entries.set(uid, projection(result));
+  function persist() {
     fs.mkdirSync(dataDir, { recursive: true });
-    replaceFileWithRetry(file, JSON.stringify(Object.fromEntries(entries)), 0o600);
+    const out = {};
+    for (const [uid, entry] of entries) out[uid] = Object.assign({}, entry.data, { fetchedAt: entry.fetchedAt });
+    replaceFileWithRetry(file, JSON.stringify(out), 0o600);
+  }
+  function get(uid) { const entry = entries.get(uid); return entry ? structuredClone(entry.data) : {}; }
+  function age(uid) {
+    const entry = entries.get(String(uid));
+    return entry ? Date.now() - entry.fetchedAt : Infinity;
+  }
+  function set(uid, result) {
+    uid = String(uid);
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(uid)) return;
+    entries.set(uid, { data: projection(result), fetchedAt: Date.now() });
+    persist();
   }
   function order(accounts) {
     // Capture all keys before the first request; refreshed balances cannot move
@@ -46,6 +60,6 @@ function createAccountCreditCache(dataDir) {
       .sort((a, b) => a.expiry === b.expiry ? a.index - b.index : a.expiry - b.expiry)
       .map(item => item.account);
   }
-  return { get, set, order };
+  return { get, set, age, order };
 }
 module.exports = { createAccountCreditCache };

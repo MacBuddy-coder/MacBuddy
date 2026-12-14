@@ -352,6 +352,53 @@ function codeBuddyForeignOwnerIds() {
 }
 const codeBuddyNative = PROFILE.kind === 'codebuddy' ? createCodeBuddyNative({profile: PROFILE, WebSocketCtor}) : null;
 const accountCreditCache = createAccountCreditCache(DATA_DIR);
+// 积分余额后台刷新（stale-while-revalidate）：面板/胶囊读的是本地缓存，
+// 聊天消耗积分后若无人点「刷新积分」，显示会一直停留在旧值。这里在
+// /api/accounts 请求时对超过 TTL 的账号错峰拉一次最新余额写回缓存。
+const CREDIT_BALANCE_REFRESH_MS = 120 * 1000;
+const CREDIT_BALANCE_FAILURE_BACKOFF_MS = 10 * 60 * 1000;
+const creditBalanceRefreshInFlight = new Set();
+const creditBalanceFailureAt = new Map();
+let creditBalanceRefreshChain = Promise.resolve();
+async function refreshAccountCreditBalance(uid) {
+  uid = String(uid);
+  if (creditBalanceRefreshInFlight.has(uid)) return;
+  creditBalanceRefreshInFlight.add(uid);
+  try {
+    const file = accountBackupFile(uid);
+    if (!fs.existsSync(file)) return;
+    const raw = wdCompatDecryptAuthJson(JSON.parse(fs.readFileSync(file, 'utf8'))); // [wd-compat]
+    const token = wdCompatAuthToken(raw && raw.auth);
+    if (!token) return;
+    const result = await fetchCredits(token, raw.account || {});
+    try { accountCreditCache.set(uid, result); } catch (_) { /* 缓存失败不影响余额查询 */ }
+    creditBalanceFailureAt.delete(uid);
+  } catch (error) {
+    creditBalanceFailureAt.set(uid, Date.now());
+    log('[credits] 后台刷新 ' + uid + ' 余额失败: ' + redactDiagnosticText(error && error.message || error, 200));
+  } finally {
+    creditBalanceRefreshInFlight.delete(uid);
+  }
+}
+function scheduleStaleCreditBalanceRefresh(accounts) {
+  const now = Date.now();
+  const stale = (Array.isArray(accounts) ? accounts : [])
+    .filter(account => !isAccountIdentityExpired(account))
+    .map(account => String(account.uid))
+    .filter(uid => accountCreditCache.age(uid) > CREDIT_BALANCE_REFRESH_MS)
+    .filter(uid => {
+      const failedAt = creditBalanceFailureAt.get(uid);
+      return typeof failedAt !== 'number' || now - failedAt > CREDIT_BALANCE_FAILURE_BACKOFF_MS;
+    });
+  if (!stale.length) return;
+  let chain = creditBalanceRefreshChain;
+  for (const uid of stale) {
+    chain = chain
+      .then(() => new Promise(resolve => setTimeout(resolve, 500))) // 错峰，避免一次性打上游
+      .then(() => refreshAccountCreditBalance(uid));
+  }
+  creditBalanceRefreshChain = chain.catch(() => {});
+}
 const thirdPartyModels = createThirdPartyImport({ targetFile: workbuddyModelsFile(), dataDir: DATA_DIR });
 const primaryAccountStore = createPrimaryAccountStore(DATA_DIR, (uid) => fs.existsSync(accountBackupFile(uid)));
 // 版本号：改动 daemon/inject/theme-patches/builtin 资产后递增，launcher 检测到运行中版本不一致会强制用 app 内置代码重启
@@ -13846,6 +13893,7 @@ async function refreshCreditRotationAccounts(currentUid, currentResult) {
       const token = wdCompatAuthToken(raw && raw.auth);
       if (!token) throw new Error('账号凭证不可用');
       const result = await fetchCredits(token, raw.account || {});
+      try { accountCreditCache.set(uid, result); } catch (_) { /* 缓存失败不影响轮换建议 */ }
       if (!Array.isArray(result.segments) || result.meterError || result.packageError) throw new Error('积分段不可用');
       return { uid, nickname: account.nickname || '', creditSegments: result.segments };
     }));
@@ -14960,6 +15008,7 @@ function handleApi(req, res) {
 
   if (req.method === 'GET' && p === '/api/accounts') {
     const accounts = listAccountsWithRuntimeTokenCache();
+    scheduleStaleCreditBalanceRefresh(accounts);
     const checkinAutomationEnabled = readCurrentAutomations().some(task => task.enabled && stepsContainCheckin(task.steps));
     const sharedPoolEnabled = !!(PROFILE.capabilities && PROFILE.capabilities.sharedPool) && readSharedSessionPool(DATA_DIR).enabled;
     const cache = loadCheckinCache();
@@ -15097,6 +15146,7 @@ function handleApi(req, res) {
         const token = wdCompatAuthToken(raw && raw.auth);
         if (!token) return json(res, 400, { ok: false, error: '备份中无 accessToken' });
         const refreshed = await fetchCredits(token, raw.account || {});
+        try { accountCreditCache.set(uid, refreshed); } catch (_) { /* 缓存失败不影响轮换建议 */ }
         let accounts;
         try { accounts = await refreshCreditRotationAccounts(uid, refreshed); }
         catch (_) { return json(res, 200, { ok: true, shouldSuggest: false, current: { uid, segments: refreshed.segments } }); }
